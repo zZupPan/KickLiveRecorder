@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""Test a built image against live streams, the way a user would use it.
+
+    pip install websockets curl_cffi
+    ./scripts/smoke-test.py IMAGE [--old IMAGE] [--json FILE]
+
+Records two live channels each on Kick and Twitch and one on YouTube, then checks the
+files, the chat, the login and the web UI in a headless browser. With --old, the data
+volume is first created by that image, so the update itself is tested too.
+
+Needs Docker (DOCKER="sudo -n docker" to change the command) and Chrome or Chromium
+(CHROME=/path). Takes about five minutes. Exit code 0 = all checks passed.
+"""
+import argparse
+import asyncio
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DOCKER = shlex.split(os.environ.get("DOCKER", "docker"))
+PORT = int(os.environ.get("SMOKE_PORT", "18098"))
+BASE = f"http://127.0.0.1:{PORT}"
+NAME = "krl-smoke"
+USER, PASSWORD = "smoketest", "Smoke-test-1234"
+RECORD_SECONDS = 110
+TWITCH_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # public id of the Twitch website
+YOUTUBE = "https://www.youtube.com/@LofiGirl/live"   # streams around the clock
+
+results: dict[str, dict] = {}
+
+
+def check(name, ok, detail=""):
+    results[name] = {"ok": bool(ok), "detail": str(detail)[:600]}
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: {str(detail)[:300]}", flush=True)
+    return bool(ok)
+
+
+def docker(*args, ok=True, timeout=180):
+    p = subprocess.run([*DOCKER, *args], capture_output=True, text=True, timeout=timeout)
+    if ok and p.returncode:
+        raise RuntimeError(f"docker {' '.join(args)[:200]}: {(p.stderr or p.stdout).strip()[-400:]}")
+    return p.stdout + (p.stderr if args[0] == "logs" else "")
+
+
+class Api:
+    cookie = ""
+
+    def __call__(self, path, method="GET", body=None, headers=None, raw=False):
+        h = {"Content-Type": "application/json", **(headers or {})}
+        if self.cookie:
+            h["Cookie"] = self.cookie
+        req = urllib.request.Request(BASE + path, method=method, headers=h,
+                                     data=None if body is None else json.dumps(body).encode())
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if set_cookie := r.headers.get("Set-Cookie"):
+                self.cookie = set_cookie.split(";")[0]
+            data = r.read()
+            return (r.status, data) if raw else json.loads(data or b"null")
+
+    def status(self, path, **kw):
+        try:
+            return self(path, raw=True, **kw)[0]
+        except urllib.error.HTTPError as e:
+            return e.code
+
+
+api = Api()
+
+
+def start(image):
+    docker("rm", "-f", NAME, ok=False)
+    docker("run", "-d", "--name", NAME, "-p", f"127.0.0.1:{PORT}:8080", "-v", f"{NAME}:/recordings", image)
+    for _ in range(60):
+        try:
+            return api("/api/health")
+        except Exception:
+            time.sleep(1)
+    raise RuntimeError("did not start: " + docker("logs", "--tail", "15", NAME, ok=False)[-500:])
+
+
+async def live_channels():
+    """Two live channels per site, with 7TV emotes of their own if possible, and the size
+    of 7TV's global set; a site that cannot be asked returns an empty list."""
+    from curl_cffi.requests import AsyncSession
+
+    kick, twitch, common = [], [], 0
+
+    async def pick(s, site, found):
+        own = []
+        for name, uid in found:
+            try:
+                d = (await s.get(f"https://7tv.io/v3/users/{site}/{uid}")).json()
+                own.append(len((d.get("emote_set") or {}).get("emotes") or []) >= 20)
+            except Exception:
+                own.append(False)
+        ranked = sorted(zip(own, found), key=lambda x: not x[0])[:2]
+        return [(name, has) for has, (name, _) in ranked]
+
+    async with AsyncSession(impersonate="chrome", timeout=30) as s:
+        try:
+            d = (await s.get("https://kick.com/stream/livestreams/en?page=1&limit=10&sort=desc",
+                             headers={"Accept": "application/json"})).json()
+            kick = await pick(s, "kick", [(x["channel"]["slug"], x["channel"].get("user_id")) for x in d.get("data", d)])
+        except Exception as e:
+            print("kick live list:", e)
+        try:
+            r = await s.post("https://gql.twitch.tv/gql", headers={"Client-ID": TWITCH_CLIENT_ID},
+                             json={"query": "{streams(first:10){edges{node{broadcaster{id login}}}}}"})
+            twitch = await pick(s, "twitch", [(e["node"]["broadcaster"]["login"], e["node"]["broadcaster"]["id"])
+                                              for e in r.json()["data"]["streams"]["edges"]])
+        except Exception as e:
+            print("twitch live list:", e)
+        try:
+            common = len((await s.get("https://7tv.io/v3/emote-sets/global")).json()["emotes"])
+        except Exception as e:
+            print("7TV global set:", e)
+    return kick, twitch, common
+
+
+def check_recordings():
+    kick, twitch, common = asyncio.run(live_channels())
+    urls = {"Kick": [f"https://kick.com/{c}" for c, _ in kick],
+            "Twitch": [f"https://www.twitch.tv/{c}" for c, _ in twitch], "YouTube": [YOUTUBE]}
+    for u in sum(urls.values(), []):
+        try:
+            api("/api/channels", "POST", {"url": u, "quality": "480p", "monitoring": True, "record_now": True})
+        except Exception as e:
+            print("add", u, e)
+    time.sleep(RECORD_SECONDS)
+    # Pause monitoring first, otherwise the monitor starts a new recording right away.
+    chans = api("/api/channels")
+    for c in chans:
+        api(f"/api/channels/{c['id']}", "PATCH", {"monitoring": False})
+        api.status(f"/api/channels/{c['id']}/stop", method="POST")
+    for _ in range(30):
+        recs = api("/api/recordings")
+        if all(r["status"] not in ("recording", "starting") for r in recs):
+            break
+        time.sleep(3)
+    time.sleep(10)  # remux
+    done = {}
+    for site in urls:
+        good, why = [], [] if urls[site] else ["no live channel found"]
+        for r in (r for r in api("/api/recordings") if (r.get("platform") or "").lower() == site.lower()):
+            out = docker("exec", NAME, "sh", "-c",
+                         'f=$(find /recordings -name "*$0*" -type f | head -1); '
+                         'ffprobe -v error -show_entries stream=codec_type:format=duration -of json "$f"', r["id"], ok=False)
+            try:
+                probe = json.loads(out)
+                kinds = sorted(s["codec_type"] for s in probe["streams"] if s["codec_type"] in ("audio", "video"))
+                secs = float(probe["format"]["duration"])
+            except (ValueError, KeyError):
+                kinds, secs = [], 0
+            code = api.status(f"/api/files/{r['id']}", headers={"Range": "bytes=0-99"})
+            why.append(f"{r['status']} {kinds} {secs:.0f}s, playback HTTP {code}")
+            if r["status"] == "completed" and kinds == ["audio", "video"] and secs > 30 and code == 206:
+                good.append(r)
+        check(f"record {site}", good, "; ".join(why) or "no recording was made")
+        if good:
+            done[site] = good[0]["id"]
+    for site, names in (("Kick", kick), ("Twitch", [(f"twitch.{t}", own) for t, own in twitch])):
+        counts, emotes = [], []
+        for n, own in names:
+            try:
+                m = api(f"/chatrec/messages/{n}?limit=2000")["messages"]
+                counts.append(len(m))
+                emotes.append((api(f"/chatrec/emotes/{n}")["count"], own))
+            except Exception as e:
+                print("chat", site, e)
+        # A handful of lines is not enough: subscription notices alone can produce those.
+        check(f"chat {site}", max(counts, default=0) >= 15, f"messages per channel: {counts}")
+        check(f"7TV {site}", emotes and all(n > common if own else n for n, own in emotes),
+              f"(emotes, channel has its own) per channel: {emotes}, global set: {common}")
+    return done
+
+
+class Browser:
+    """Just enough of the Chrome DevTools Protocol to click through the UI."""
+
+    def __enter__(self):
+        from websockets.sync.client import connect
+
+        exe = os.environ.get("CHROME") or next(filter(None, map(shutil.which, (
+            "google-chrome", "chromium", "chromium-browser", "chrome"))), None)
+        if not exe:
+            raise RuntimeError("no Chrome or Chromium found, set CHROME=/path/to/chrome")
+        self.dir = tempfile.mkdtemp(prefix="krl-smoke-")
+        self.proc = subprocess.Popen([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--mute-audio",
+                                      "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=0",
+                                      f"--user-data-dir={self.dir}", "about:blank"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        port_file = Path(self.dir, "DevToolsActivePort")
+        for _ in range(60):
+            if port_file.exists() and port_file.read_text().strip():
+                break
+            time.sleep(0.5)
+        port = port_file.read_text().split()[0]
+        pages = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json"))
+        self.conn = connect(next(p for p in pages if p["type"] == "page")["webSocketDebuggerUrl"], max_size=None)
+        self.ws = self.conn.__enter__()
+        self.n, self.errors = 0, []
+        self.cdp("Runtime.enable")
+        self.cdp("Page.enable")
+        return self
+
+    def __exit__(self, *_):
+        self.proc.kill()
+        self.proc.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def cdp(self, method, **params):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        while True:
+            m = json.loads(self.ws.recv(timeout=60))
+            if m.get("method") == "Runtime.exceptionThrown":
+                d = m["params"]["exceptionDetails"]
+                self.errors.append((d.get("exception", {}).get("description") or d.get("text", ""))[:200])
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error']}")
+                return m["result"]
+
+    def js(self, expr):
+        r = self.cdp("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError(f"{expr[:80]}: {r['exceptionDetails'].get('exception', {}).get('description', '')[:200]}")
+        return r["result"].get("value")
+
+    def wait(self, expr, seconds=15):
+        """Wait until the expression is true; a page that is still loading counts as not yet."""
+        end = time.time() + seconds
+        while time.time() < end:
+            try:
+                if self.js(expr):
+                    return True
+            except RuntimeError:
+                pass
+            time.sleep(0.3)
+        return False
+
+    def open(self, path):
+        self.cdp("Page.navigate", url=BASE + path)
+        time.sleep(1)
+        self.wait("document.readyState==='complete'")
+
+    def enter(self):
+        for t in ("rawKeyDown", "char", "keyUp"):
+            self.cdp("Input.dispatchKeyEvent", type=t, key="Enter", code="Enter", windowsVirtualKeyCode=13,
+                     **({"text": "\r"} if t == "char" else {}))
+
+
+def check_ui(done):
+    with Browser() as b:
+        b.open("/")
+        b.js("openAcc()")
+        b.wait("document.getElementById('alUser')?.offsetParent!=null")
+        b.js(f"document.getElementById('alUser').value={USER!r};document.getElementById('alPass').value={PASSWORD!r};"
+             "document.getElementById('alPass').focus()")
+        b.enter()
+        logged_in = b.wait("!document.getElementById('accOv').classList.contains('open')")
+        check("ui login with Enter", logged_in and b.wait("document.querySelectorAll('.ldot').length>0"),
+              "channel cards with live dot: " + str(b.js("document.querySelectorAll('.ldot').length")))
+        b.js("openAdd()")
+        platforms = b.js("[...document.querySelectorAll('#addPlat option')].map(o=>o.value).join()")
+        check("ui add channel", platforms == "Kick,Twitch,YouTube", platforms)
+        b.js("closeAdd();switchView('settings')")
+        check("ui disk limit", b.wait("document.getElementById('in-disklimit').value==='99'"),
+              b.js("document.getElementById('in-disklimit').value"))
+        b.cdp("Emulation.setDeviceMetricsOverride", width=412, height=891, deviceScaleFactor=2, mobile=True)
+        wide = []
+        for view in ("channels", "recordings", "settings"):
+            b.js(f"switchView('{view}')")
+            time.sleep(1)
+            if b.js("document.documentElement.scrollWidth") > 412:
+                wide.append(view)
+        check("ui phone width", not wide, wide or "no sideways scrolling")
+        b.cdp("Emulation.clearDeviceMetricsOverride")
+        for site, label in (("Kick", "Play + chat"), ("Twitch", "Play + chat"), ("YouTube", "Play")):
+            if site not in done:
+                continue  # already reported as a failed recording
+            b.open("/#recordings")
+            sel = f"document.querySelector('a.play[href$=\"{done[site]}\"]')"
+            b.wait(f"{sel}?.offsetParent!=null")
+            text = b.js(f"{sel}?.innerText.trim()")
+            b.js(f"{sel}.click()")
+            b.wait("location.pathname.startsWith('/chatrec/watch/')&&document.querySelector('video')?.duration>30")
+            b.js("(()=>{const v=document.querySelector('video');v.muted=true;v.currentTime=v.duration-5;"
+                 "v.dispatchEvent(new Event('timeupdate'))})()")
+            played = b.wait("document.querySelector('video').readyState>=2||document.querySelector('video').error")
+            err = b.js("document.querySelector('video').error?.message||''")
+            # Chromium builds without H.264 cannot decode the video; ffprobe has checked the file.
+            chat = site == "YouTube" or b.wait("document.querySelectorAll('.msg').length>0")
+            check(f"ui player {site}", text == label and chat,
+                  f"button {text!r}, {b.js('document.querySelectorAll(`.msg`).length')} messages, "
+                  f"video {'loaded' if played and not err else err or 'not loaded'}")
+        b.open("/chatrec")
+        check("ui chat overview", b.wait("/Twitch/.test(document.body.innerText)&&/Kick/.test(document.body.innerText)"))
+        check("ui no script errors", not b.errors, "; ".join(b.errors))
+
+
+def run(image, old):
+    docker("rm", "-f", NAME, ok=False)
+    docker("volume", "rm", "-f", NAME, ok=False)
+    start(old or image)
+    api("/api/account", "POST", {"username": USER, "password": PASSWORD, "confirm_password": PASSWORD})
+    api("/api/settings", "PATCH", {"max_disk_percent": 99})
+    api("/api/channels", "POST", {"url": "https://kick.com/smoke-test-paused", "monitoring": False, "record_now": False})
+    time.sleep(6)
+    docker("stop", "-t", "20", NAME)
+    api.cookie = ""
+    check("start", start(image), "healthy")
+    codes = [api.status(p) for p in ("/api/channels", "/api/recordings", "/api/settings", "/chatrec/status")]
+    check("login required", set(codes) == {401}, codes)
+    api("/api/account/login", "POST", {"username": USER, "password": PASSWORD})
+    kept = [c["url"] for c in api("/api/channels")]
+    limit = api("/api/settings").get("max_disk_percent")
+    check("data kept", kept == ["https://kick.com/smoke-test-paused"] and limit == 99, f"{kept}, disk limit {limit}")
+    done = check_recordings()
+    try:
+        check_ui(done)
+    except Exception as e:
+        check("ui", False, f"{type(e).__name__}: {e}")
+    log = docker("logs", NAME)
+    bad = [x for x in log.splitlines() if x.startswith("Traceback") or "Exception in ASGI" in x or "on_message failed" in x]
+    check("log", not bad, f"{len(bad)} tracebacks" + (": " + log[log.index(bad[0]):][:500] if bad else ""))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("image")
+    ap.add_argument("--old", help="image that creates the data volume")
+    ap.add_argument("--json", help="write the results to this file")
+    a = ap.parse_args()
+    try:
+        run(a.image, a.old)
+    except Exception as e:
+        check("test run", False, f"{type(e).__name__}: {e}")
+    finally:
+        docker("rm", "-f", NAME, ok=False)
+        docker("volume", "rm", "-f", NAME, ok=False)
+    if a.json:
+        Path(a.json).write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    failed = [k for k, v in results.items() if not v["ok"]]
+    print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    sys.exit(bool(failed))
+
+
+if __name__ == "__main__":
+    main()

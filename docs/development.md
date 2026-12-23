@@ -29,15 +29,18 @@ patches/                  build-time changes to upstream, applied in this order
   07-enter-key.py         Enter confirms the login and other dialogs
   08-formats.py           YouTube recording, quality limits on YouTube and Twitch
   09-kick-audio.py        removes upstream's 1 s audio delay for Kick
+requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry
+  smoke-test.py           tests an image against live streams, incl. the web UI
+  auto-update.py          finds updates, tests them and releases what works
 docs/                     this documentation + README screenshots
 ```
 
 Upstream streamerREC is **not** vendored: the Dockerfile downloads
 `https://github.com/co-te/streamerREC/archive/${STREAMREC_REF}.tar.gz`, where
-`STREAMREC_REF` defaults to a tested commit. To upgrade, change it in the
-`Dockerfile` and re-test the Play + chat button, login and playback.
+`STREAMREC_REF` defaults to a tested commit. `scripts/auto-update.py` raises it, see
+[Automatic updates](#automatic-updates).
 
 Changes to upstream files are applied at build time by the scripts in `patches/`,
 never by editing copies here. To add one, create `patches/NN-name.py`; the
@@ -65,12 +68,41 @@ docker push gitea.hrasci.eu/zzuppan/kickliverecorder:<tag>
 # then use that tag in docker-compose.yml
 ```
 
-`docker build --no-cache` also refreshes yt-dlp (its pip layer is cached
-otherwise). The in-app "Update yt-dlp" button cannot write to the image —
-rebuild instead.
+All versions are pinned: the base image and streamerREC in the `Dockerfile`, Python
+libraries in `requirements.txt`. The in-app "Update yt-dlp" button cannot write to the image —
+use `scripts/auto-update.py` instead.
 
 The image must keep `curl_cffi` installed: Kick (video via yt-dlp and the
 chat channel resolver) requires TLS impersonation.
+
+## Automatic updates
+
+`scripts/auto-update.py run`, started daily by a scheduler, looks for new versions of
+streamerREC, the Python base image, Debian packages (ffmpeg) and all Python libraries.
+It builds an image with them, runs the smoke test, and if nothing got worse compared
+with the published image, commits the new versions and publishes the image as
+`<commit>` and `latest`.
+
+- streamerREC, yt-dlp, curl_cffi and websockets are released at once, the rest at most
+  once a week. Libraries other than yt-dlp must have been public for 3 days.
+- If all updates together fail, smaller sets are tried, so that yt-dlp stays current.
+- A new streamerREC version is only prepared. Read its diff, then release it with
+  `scripts/auto-update.py publish`.
+- When a patch no longer fits: `auto-update.py prepare`, fix `patches/` or `chatrec/`,
+  `auto-update.py test`, `auto-update.py publish`.
+
+It resets its working tree, so give it a separate clone. Every release can be undone by
+deploying an older image tag.
+
+## Smoke test
+
+```bash
+pip install websockets curl_cffi
+CHROME=/path/to/chrome ./scripts/smoke-test.py IMAGE --old PREVIOUS_IMAGE
+```
+
+Records live Kick, Twitch and YouTube channels for two minutes and checks the files,
+chat, emotes, login, kept data and the web UI in a headless browser.
 
 ## Local test run
 

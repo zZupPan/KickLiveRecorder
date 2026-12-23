@@ -77,7 +77,10 @@ and Twitch.
 > internet; use a VPN or a reverse proxy with HTTPS.
 
 The image is prebuilt and public:
-`gitea.hrasci.eu/zzuppan/kickliverecorder:latest`.
+`gitea.hrasci.eu/zzuppan/kickliverecorder:latest`. New versions of streamerREC, yt-dlp
+and the other libraries are tested and published automatically, see
+[Automatic updates](docs/development.md#automatic-updates); each release also has its
+commit hash as a tag, which you can use to stay on one version or go back.
 
 ### Option A — Docker Compose (recommended)
 
