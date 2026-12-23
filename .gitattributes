@@ -1,0 +1,3 @@
+# Scripts must keep LF line endings, also in Windows checkouts.
+* text=auto eol=lf
+*.png binary

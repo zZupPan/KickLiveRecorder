@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kick Chat Recording</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background: #0f1115; color: #e6e6e6; margin: 0; padding: 24px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #8b93a7; font-size: 13px; margin-bottom: 20px; }
+  .card { background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: #8b93a7; font-weight: 500; padding: 6px 8px; border-bottom: 1px solid #262b36; }
+  td { padding: 8px; border-bottom: 1px solid #1e232d; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
+  .live { background: #164d2c; color: #4ade80; }
+  .off { background: #2a2f3a; color: #8b93a7; }
+  a { color: #93b4f5; }
+  button { background: #2b3040; color: #e6e6e6; border: 1px solid #3a4152; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; text-decoration: none; }
+  #status { font-size: 12px; color: #8b93a7; }
+  .ok { color: #4ade80; } .bad { color: #f87171; }
+  @media (max-width: 720px) {
+    body { padding: 14px 12px; }
+    .card { padding: 12px 14px; }
+    table, tbody, tr, td { display: block; }
+    thead { display: none; }
+    tr { padding: 10px 0; border-bottom: 1px solid #262b36; }
+    td { padding: 4px 0; border: 0; }
+    td:first-child { font-size: 16px; font-weight: 600; }
+    td:nth-child(3) { color: #8b93a7; font-size: 13px; }
+    td:last-child:not(:only-child) { display: flex; gap: 8px; padding-top: 8px; }
+    td:last-child a { flex: 1; }
+    td button { width: 100%; }
+    code { overflow-wrap: anywhere; }
+  }
+  @media (max-width: 720px), (pointer: coarse) { button { min-height: 42px; } }
+</style>
+</head>
+<body>
+<h1>Kick chat recording</h1>
+<div class="sub" id="status">loading…</div>
+
+<div class="card">
+  <table>
+    <thead><tr><th>Channel</th><th>Status</th><th>Chat logs</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="sub" style="margin:10px 0 0">
+    Channels are managed in the <a href="/">StreamRec UI</a> — every monitored Kick channel
+    is recorded here automatically. Logs: <code>&lt;recordings&gt;/chatrec/&lt;channel&gt;/YYYY-MM-DD.jsonl</code>
+  </div>
+</div>
+
+<script>
+// Safe for both element text and quoted attributes (chat content is untrusted).
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC_MAP[c]);
+async function getJson(url) {
+  const r = await fetch(url);
+  if (r.status === 401) throw new Error('login required — sign in on the recorder page (/) and reload');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function refresh() {
+  const st = document.getElementById('status');
+  try {
+    const h = await getJson('/chatrec/status');
+    st.innerHTML = `Chat WebSocket: <span class="${h.connected ? 'ok' : 'bad'}">${h.connected ? 'connected' : 'disconnected'}</span>` +
+      ` · recording ${Object.keys(h.channels).length} channel(s)` +
+      (h.last_error ? ` · <span class="bad">${esc(h.last_error)}</span>` : '');
+    const rows = document.getElementById('rows');
+    rows.innerHTML = '';
+    for (const [slug, info] of Object.entries(h.channels)) {
+      const tr = document.createElement('tr');
+      const days = (info.days || []).join(', ') || '—';
+      tr.innerHTML = `<td>${esc(slug)}</td>` +
+        `<td><span class="pill ${h.connected ? 'live' : 'off'}">${h.connected ? 'recording' : 'WS down'}</span></td>` +
+        `<td>${days}</td>` +
+        `<td><a href="/#recordings" target="_blank"><button>▶ recordings</button></a> ` +
+        `<a href="/chatrec/view/${encodeURIComponent(slug)}" target="_blank"><button>chat viewer</button></a></td>`;
+      rows.appendChild(tr);
+    }
+    if (!Object.keys(h.channels).length) {
+      rows.innerHTML = '<tr><td colspan="4" style="color:#8b93a7">No Kick channels being recorded — add one in the StreamRec UI.</td></tr>';
+    }
+  } catch (e) {
+    st.textContent = 'cannot load status: ' + e.message;
+  }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

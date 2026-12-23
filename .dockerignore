@@ -1,0 +1,6 @@
+# Only chatrec/ and patches/ are needed to build the image.
+*
+!chatrec/
+!patches/
+**/__pycache__
+**/*.pyc

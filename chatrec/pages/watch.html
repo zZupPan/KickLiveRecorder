@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch — recordings</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { font-family: system-ui, sans-serif; background: #0f1115; color: #e6e6e6; margin: 0; }
+  a { color: #93b4f5; }
+  button, .btn { background: #2b3040; color: #e6e6e6; border: 1px solid #3a4152; border-radius: 6px;
+                 padding: 6px 12px; cursor: pointer; font-size: 13px; text-decoration: none; display: inline-block; }
+  button:hover { border-color: #53fc18; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
+  .live { background: #164d2c; color: #4ade80; }
+  .off { background: #2a2f3a; color: #8b93a7; }
+  .err { background: #4d1616; color: #f87171; }
+
+  /* ── player mode ── */
+  body.watch { display: flex; flex-direction: column; overflow: hidden; }
+  body.watch #app { display: contents; }   /* let header/.split be flex items of body */
+  body.watch header { background: #12151b; border-bottom: 1px solid #262b36; padding: 8px 14px;
+                      display: flex; gap: 10px; align-items: center; flex-wrap: wrap; flex: none; }
+  body.watch header h1 { font-size: 15px; margin: 0; }
+  body.watch header .meta { color: #8b93a7; font-size: 12px; }
+  body.watch header .spacer { margin-left: auto; }
+  .split { flex: 1; display: flex; min-height: 0; }
+  .video { flex: 2.4; min-width: 0; background: #000; position: relative; display: flex; align-items: center; justify-content: center; }
+  .video video { width: 100%; height: 100%; display: block; }
+  .video .msg-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+                        color: #8b93a7; font-size: 14px; text-align: center; padding: 20px; background: #000c; }
+  .chatpane { flex: 1; min-width: 320px; border-left: 1px solid #262b36; display: flex; flex-direction: column; min-height: 0; }
+  .chatpane .chat-head { flex: none; padding: 8px 12px; border-bottom: 1px solid #262b36; font-size: 12px;
+                         color: #8b93a7; display: flex; align-items: center; gap: 8px; }
+  .chatpane #chatlog { flex: 1; overflow-y: auto; padding: 8px 12px; font-size: 13px; line-height: 1.45; }
+  .msg { margin: 2px 0; word-break: break-word; }
+  .msg .t { color: #565e70; font-size: 11px; margin-right: 5px; cursor: pointer; }
+  .msg .u { font-weight: 600; margin: 0 4px 0 1px; cursor: pointer; }
+  .msg img.emote { height: 26px; vertical-align: middle; margin: 0 1px; }
+  .msg img.badge { height: 15px; vertical-align: middle; margin-right: 3px; }
+  .msg .ENAME { color: #8b93a7; }
+  @media (max-width: 900px) {
+    .split { flex-direction: column; }
+    .video { flex: none; aspect-ratio: 16 / 9; max-height: 60%; }
+    .chatpane { flex: 1; min-width: 0; border-left: 0; border-top: 1px solid #262b36; }
+  }
+  /* phone held sideways: chat beside the video, slim header */
+  @media (max-height: 500px) and (orientation: landscape) {
+    .split { flex-direction: row; }
+    .video { flex: 2.4; aspect-ratio: auto; max-height: none; }
+    .chatpane { flex: 1; min-width: 220px; border-top: 0; border-left: 1px solid #262b36; }
+    body.watch header { padding: 3px 10px; flex-wrap: nowrap; }
+    body.watch header .meta { display: none; }
+  }
+
+  /* ── error message ── */
+  .list { max-width: 860px; margin: 0 auto; padding: 28px 20px; }
+  .card { background: #171a21; border: 1px solid #262b36; border-radius: 10px; padding: 12px 16px; margin-bottom: 10px;
+          display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+  @media (max-width: 720px), (pointer: coarse) {
+    button, .btn { min-height: 42px; }
+  }
+  @media (max-width: 720px) {
+    .list { padding: 14px 12px; }
+    .card { padding: 12px 14px; gap: 8px; }
+    body.watch header { padding: 6px 12px; gap: 6px 8px; }
+    body.watch header h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    body.watch header .meta { order: 1; flex-basis: 100%; }
+    body.watch header .spacer { display: none; }
+    body.watch header .pill { order: 0; }
+    .hide-sm { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+const parts = location.pathname.split('/').filter(Boolean);   // ['chatrec','watch','recId']
+const REC_ID = decodeURIComponent(parts[2] || '');
+
+// Safe for both element text and quoted attributes (chat content is untrusted).
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC_MAP[c]);
+async function getJson(url) {
+  const r = await fetch(url);
+  if (r.status === 401) throw new Error('login required — sign in on the recorder page (/) and reload');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+const fmtDur = s => {
+  if (s == null || s < 0) return '—';
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+};
+const fmtSize = b => !b ? '—' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : (b / 1e6).toFixed(0) + ' MB';
+const kickSlug = rec => {
+  const u = rec.url || '';
+  const m = u.match(/kick\.com\/([^\/\?#]+)/i);
+  return m ? m[1].toLowerCase() : '';
+};
+const isKick = rec => (rec.platform || '').toLowerCase() === 'kick' && !!kickSlug(rec);
+
+// Kick-native emote image failed to load (deleted/restricted) -> back to :name: text.
+// Top-level on purpose: the inline onerror handler resolves it on window.
+function emoteFail(img) {
+  const s = document.createElement('span');
+  s.className = 'ENAME';
+  s.textContent = ':' + img.alt + ':';
+  img.replaceWith(s);
+}
+
+/* ── player mode: recorded file + time-synced chat replay ── */
+async function playerMode() {
+  let rec, problem = 'Recording not found.';
+  try {
+    rec = (await getJson('/api/recordings')).find(r => r.id === REC_ID);
+  } catch (e) { problem = esc(e.message); }
+  if (!rec) {
+    document.getElementById('app').innerHTML =
+      `<div class="list"><div class="card" style="color:#f87171">${problem}` +
+      ` <a href="/#recordings">← back to recordings</a></div></div>`;
+    return;
+  }
+
+  const slug = isKick(rec) ? kickSlug(rec) : '';
+  const startTs = rec.started_at || rec.created_at;          // unix seconds (UTC)
+  const live = rec.status === 'recording' || rec.status === 'starting';
+  const title = rec.channel_display_name || slug || rec.platform || 'recording';
+
+  document.title = `Watch — ${title}`;
+  document.body.classList.add('watch');
+  document.getElementById('app').innerHTML = `
+    <header>
+      <a href="/#recordings" style="text-decoration:none"><button>←<span class="hide-sm"> recordings</span></button></a>
+      <h1>▶ ${esc(title)}</h1>
+      <span class="meta">${esc(rec.platform || '')} · ${new Date((rec.created_at || 0) * 1000).toLocaleString()} ·
+        ${fmtDur((rec.ended_at || Date.now() / 1000) - startTs)} · ${fmtSize(rec.bytes)}</span>
+      <span id="statusPill" class="pill ${live ? 'live' : (rec.status === 'error' ? 'err' : 'off')}">
+        ${live ? '● REC' : esc(rec.status)}</span>
+      <span class="spacer"></span>
+      ${slug ? `<a href="/chatrec/view/${encodeURIComponent(slug)}" target="_blank" style="text-decoration:none"><button>chat<span class="hide-sm"> only</span></button></a>` : ''}
+      <a href="/api/download/${encodeURIComponent(REC_ID)}" style="text-decoration:none"><button><span class="hide-sm">download </span>⬇</button></a>
+    </header>
+    <div class="split">
+      <div class="video">
+        ${live || !rec.filepath ? `<div class="msg-overlay" id="vidMsg">${live ? 'recording in progress — file not playable until it finishes' : 'no file on disk'}</div>` : ''}
+        ${rec.filepath ? `<video id="player" controls playsinline preload="metadata" src="/api/files/${encodeURIComponent(REC_ID)}"></video>` : ''}
+      </div>
+      <div class="chatpane">
+        <div class="chat-head">
+          <span id="chatInfo">${slug ? 'chat replay — synced to video' : 'no chat (not a Kick recording)'}</span>
+        </div>
+        <div id="chatlog"></div>
+      </div>
+    </div>`;
+
+  /* ── chat replay engine ── */
+  const log = document.getElementById('chatlog');
+  const MAX_DOM = 2000;
+  const seen = new Set();   // message ids already in msgs
+  let msgs = [];        // chat messages + ts (unix s), sorted by ts
+  let rendered = 0;     // msgs[0..rendered) have been revealed
+  let autoScroll = true;
+
+  const WORD_RE = /[A-Za-z0-9_]+/g;   // bare-word emote matching (7TV on Kick = plain words)
+
+  function renderPlain(text) {
+    // On Kick, 7TV emotes are NOT tokenized — the 7TV extension swaps plain
+    // words for images client-side, so raw chat just contains e.g. "OSS".
+    // Match whole words case-insensitively against the emote map, like the
+    // extension does (channel set wins over global; map keys are lowercase).
+    if (!text) return '';
+    if (!emoteCount) return esc(text);
+    let out = '', last = 0;
+    WORD_RE.lastIndex = 0;
+    let w;
+    while ((w = WORD_RE.exec(text)) !== null) {
+      const e = emotes[w[0].toLowerCase()];
+      if (!e) continue;
+      out += esc(text.slice(last, w.index)) +
+             `<img class="emote" src="${esc(e.url)}" alt="${esc(w[0])}" title="${esc(w[0])}" loading="lazy" onerror="emoteFail(this)">`;
+      last = w.index + w[0].length;
+    }
+    return out + esc(text.slice(last));
+  }
+
+  function renderContent(text) {
+    // token ids are numeric for Kick-native emotes, ULIDs for 7TV-native ones
+    const EMOTE_RE = /\[emote:([^\]:]+):([^\]]+)\]/g;
+    let out = '', last = 0;
+    for (const m of text.matchAll(EMOTE_RE)) {
+      out += renderPlain(text.slice(last, m.index));
+      const id = m[1], name = m[2];
+      const e = emotes[name.toLowerCase()];
+      if (e) out += `<img class="emote" src="${esc(e.url)}" alt="${esc(name)}" title="${esc(name)}" loading="lazy">`;
+      else if (/^\d+$/.test(id)) out += `<img class="emote" src="https://files.kick.com/emotes/${id}/fullsize" alt="${esc(name)}" title="${esc(name)}" loading="lazy" onerror="emoteFail(this)">`;
+      else out += `<span class="ENAME">:${esc(name)}:</span>`;   // 7TV emote not in our set
+      last = m.index + m[0].length;
+    }
+    return out + renderPlain(text.slice(last));
+  }
+  let emotes = {};
+  let emoteCount = 0;
+  function msgHtml(m) {
+    const badges = (m.badges || []).filter(b => b.image)
+      .map(b => `<img class="badge" src="${esc(b.image)}" alt="${esc(b.name)}" title="${esc(b.name)}" loading="lazy">`).join('');
+    const time = m.t ? new Date(m.t).toLocaleTimeString() : '';
+    const c = m.color || '';
+    const color = c ? (c.startsWith('#') ? c : '#' + c) : '#9ad1ff';
+    const seek = m.ts != null ? ` data-ts="${m.ts}"` : '';
+    return `<div class="msg"${seek}><span class="t">${time}</span>${badges}` +
+           `<span class="u" style="color:${esc(color)}">${esc(m.user)}</span>` +
+           `${renderContent(m.content || '')}</div>`;
+  }
+
+  function cutoff() {
+    if (live) return Date.now() / 1000;                       // live: follow wall clock
+    const v = document.getElementById('player');
+    return v && v.currentTime != null ? startTs + v.currentTime : startTs;
+  }
+  function reveal() {
+    const cut = cutoff();
+    let lo = 0, n = msgs.length;                              // n = first message after cut
+    while (lo < n) { const mid = (lo + n) >> 1; if (msgs[mid].ts <= cut) lo = mid + 1; else n = mid; }
+    if (n === rendered) return;
+    if (n < rendered) { log.innerHTML = ''; rendered = 0; }   // seeked back: rebuild
+    // only the newest MAX_DOM messages are kept in the page — long streams have 100k+
+    const from = Math.max(rendered, n - MAX_DOM);
+    log.insertAdjacentHTML('beforeend', msgs.slice(from, n).map(msgHtml).join(''));
+    rendered = n;
+    if (autoScroll) {
+      while (log.childElementCount > MAX_DOM) log.firstElementChild.remove();
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  // Append messages not seen yet (live polling overlaps by one second).
+  function addMessages(list) {
+    for (const m of list) {
+      const ts = m.t ? Date.parse(m.t) / 1000 : NaN;
+      if (Number.isNaN(ts) || (m.id && seen.has(m.id))) continue;
+      if (m.id) seen.add(m.id);
+      msgs.push({ ...m, ts });
+    }
+    msgs.sort((a, b) => a.ts - b.ts);
+  }
+
+  if (slug) {
+    const info = document.getElementById('chatInfo');
+    const replayUrl = `/chatrec/replay/${encodeURIComponent(slug)}?start=`;
+    try {
+      const end = live || !rec.ended_at ? '' : `&end=${rec.ended_at + 60}`;
+      const [em, chat] = await Promise.all([
+        getJson(`/chatrec/emotes/${encodeURIComponent(slug)}`).catch(() => ({ emotes: {} })),
+        getJson(`${replayUrl}${Math.max(0, startTs - 120)}${end}`),   // small grace before start
+      ]);
+      emotes = em.emotes || {};
+      emoteCount = Object.keys(emotes).length;
+      addMessages(chat.messages);
+      info.textContent = live ? 'chat — live' : `chat replay — ${msgs.length} messages synced to video`;
+      if (live) setInterval(async () => {
+        const last = msgs.length ? msgs[msgs.length - 1].ts : startTs;
+        try { addMessages((await getJson(replayUrl + last)).messages); reveal(); }
+        catch (e) { /* transient — next poll retries */ }
+      }, 5000);
+    } catch (e) {
+      info.textContent = 'chat unavailable: ' + e.message;
+    }
+  }
+
+  // click a message (or its timestamp) → seek the video there
+  log.addEventListener('click', ev => {
+    const el = ev.target.closest('.msg');
+    if (!el || live) return;
+    const ts = parseFloat(el.dataset.ts);
+    const v = document.getElementById('player');
+    if (ts != null && v && rec.started_at) v.currentTime = Math.max(0, ts - rec.started_at);
+  });
+  log.addEventListener('scroll', () => {
+    autoScroll = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  });
+
+  const v = document.getElementById('player');
+  if (v) {
+    v.addEventListener('timeupdate', reveal);
+    v.addEventListener('seeked', reveal);
+    v.addEventListener('playing', () => { autoScroll = true; });
+    v.addEventListener('error', () => {
+      const ov = document.getElementById('vidMsg') || document.createElement('div');
+      ov.className = 'msg-overlay'; ov.id = 'vidMsg';
+      const ext = (rec.filename || '').split('.').pop();
+      ov.textContent = ext === 'ts'
+        ? 'This recording is in .ts format — browsers cannot play it directly. Enable MP4 conversion in Settings (or download the file).'
+        : 'Could not play this file — if the stream is still recording, the file becomes playable once it is finalized.';
+      v.parentElement.appendChild(ov);
+    });
+  }
+  reveal();
+}
+
+playerMode();
+</script>
+</body>
+</html>

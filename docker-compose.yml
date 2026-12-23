@@ -1,0 +1,38 @@
+# StreamRec — Kick/stream recorder with integrated chat recording,
+# deployable via Docker Compose or a stack manager (Portainer, Dockhand, ...).
+# One container = video recording + Kick chat recording (with 7TV emotes).
+# All persistent state lives in the recordings volume (videos, state.json,
+# chatrec/ chat logs), so no host paths are bound into the container.
+services:
+  streamrec:
+    # Prebuilt image, nothing is built on the host. To run your own build,
+    # publish it with ./scripts/build-and-push.sh and change this line.
+    image: gitea.hrasci.eu/zzuppan/kickliverecorder:latest
+    container_name: streamrec
+    restart: unless-stopped
+    ports:
+      # The app has no login until you create an account in the web UI. Use
+      # "127.0.0.1:8080:8080" to make it reachable from this machine only.
+      - "8080:8080"   # video UI + API + chat UI (/chatrec) — all on one port
+    environment:
+      - RECORDINGS_DIR=/recordings
+      - STATIC_DIR=/app
+      # Uncomment for low-power devices (Raspberry Pi etc.):
+      # - STREAMREC_PI_MODE=1
+    volumes:
+      # Set RECORDINGS_PATH in .env (or your stack manager) to a host path like
+      # /srv/recordings to store recordings there; leave unset for the
+      # default named volume. chown the host dir to 999:999 if using a path.
+      - ${RECORDINGS_PATH:-streamrec_recordings}:/recordings
+      # Alternative: store recordings on a specific host disk/path instead of
+      # a Docker named volume (use an absolute path):
+      # - /srv/recordings:/recordings
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/api/health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  streamrec_recordings:

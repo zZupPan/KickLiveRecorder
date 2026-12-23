@@ -1,0 +1,109 @@
+# Configuration
+
+## Environment variables
+
+| Variable | Default | Used by | Meaning |
+|---|---|---|---|
+| `RECORDINGS_PATH` | unset | compose file | Host path bound to `/recordings`. Unset = named volume `streamrec_recordings`. |
+| `RECORDINGS_DIR` | `/recordings` | streamerREC + chatrec | Data directory inside the container. |
+| `CHATREC_DIR` | `$RECORDINGS_DIR/chatrec` | chatrec | Chat logs (`<slug>/YYYY-MM-DD.jsonl`) and 7TV caches (`<slug>/emotes.json`). |
+| `STATIC_DIR` | `/app` | streamerREC | Web UI location — leave as is. |
+| `STREAMREC_PI_MODE` | unset | streamerREC | `1` reduces CPU/IO load for small devices. |
+
+Everything else (channels, quality, output format, auto-record, webhooks,
+cookies for age-restricted streams, account) is configured in the web UI and
+persisted in `/recordings/state.json` (account: `/recordings/account.json`).
+
+## Ports
+
+The container listens on **8080** only. Change the host side in
+`docker-compose.yml`:
+
+```yaml
+ports:
+  - "9000:8080"     # app reachable on host port 9000
+```
+
+## Storage layouts
+
+### Named volume (default)
+
+Nothing to configure. Data lives in `<stack>_streamrec_recordings`
+(Compose prefixes the project or stack name). Find it with `docker volume ls`.
+
+### Host directory
+
+```bash
+sudo mkdir -p /srv/recordings
+sudo chown -R 999:999 /srv/recordings     # container user is uid/gid 999
+```
+
+Then set `RECORDINGS_PATH=/srv/recordings` in a `.env` file next to
+`docker-compose.yml`, or in the environment of your stack manager. Use an absolute
+path.
+
+### Migrating from volume to host directory
+
+```bash
+docker compose down
+docker run --rm -v <stack>_streamrec_recordings:/from -v /srv/recordings:/to \
+  alpine sh -c 'cp -a /from/. /to/ && chown -R 999:999 /to'
+# set RECORDINGS_PATH=/srv/recordings, then
+docker compose up -d
+```
+
+## Security
+
+- **Guest mode** (no account): anyone who can reach port 8080 can control the
+  recorder.
+- **Account mode:** create an account in the web UI. All `/api/*` endpoints
+  then require the session cookie (or `Authorization: Bearer <token>`),
+  except `/api/health`, `/api/version` and login/bootstrap endpoints.
+  Recorded video (`/api/files/*`, `/api/download/*`) is protected.
+  Chat logs, status and emote lists under `/chatrec/*` need the same session;
+  only the empty HTML pages load without it.
+- Forgot the password? Stop the container and delete
+  `/recordings/account.json` — the app returns to guest mode.
+
+## Reverse proxy (optional)
+
+Plain HTTP proxying works; video seeking needs `Range` requests passed
+through (default in nginx/Caddy/Traefik). Example Caddy:
+
+```
+rec.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+nginx: disable buffering for large files so playback starts immediately:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    client_max_body_size 50m;
+}
+```
+
+## Disk limit
+
+*Settings → General → Stop recording when disk is full* (off by default). At the
+chosen disk usage all video and chat recording stops, and nothing new starts.
+Recording resumes by itself once usage is 2 points below the limit: monitored
+channels that are live are picked up on the next check. Recordings started by
+hand on a paused channel are not restarted.
+
+- The percentage covers the whole disk that holds `/recordings`, including other
+  data on it, and matches `df`.
+- Finishing a recording makes a temporary copy, so leave at least as much free
+  space as your largest recording. If the copy does not fit, it is skipped and
+  the file stays as recorded; it may then not play in a browser.
+
+## Resource notes
+
+- Recording is mostly stream copy (`ffmpeg -c copy`), so CPU usage is low;
+  disk throughput and space are what matter.
+- The chat recorder uses one WebSocket connection for all channels; memory
+  use is negligible.

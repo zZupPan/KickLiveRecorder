@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background: #0f1115; color: #e6e6e6; margin: 0; }
+  header { position: sticky; top: 0; background: #12151b; border-bottom: 1px solid #262b36;
+           padding: 10px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; z-index: 5; }
+  header h1 { font-size: 15px; margin: 0; }
+  select, button { background: #1c212b; color: #e6e6e6; border: 1px solid #3a4152; border-radius: 6px; padding: 5px 10px; font-size: 13px; }
+  label { font-size: 12px; color: #8b93a7; }
+  #log { padding: 12px 16px 60px; max-width: 1000px; }
+  .msg { padding: 3px 0; font-size: 14px; line-height: 1.45; word-wrap: break-word; }
+  .msg .t { color: #5b6272; font-size: 11px; margin-right: 6px; }
+  .msg .u { font-weight: 600; margin-right: 6px; }
+  .msg img.emote { height: 26px; vertical-align: middle; margin: 0 1px; }
+  .msg img.badge { height: 15px; vertical-align: middle; margin-right: 3px; }
+  .msg .ENAME { background: #232838; border-radius: 4px; padding: 0 4px; color: #aeb6c8; font-size: 12px; }
+  #meta { font-size: 12px; color: #8b93a7; margin-left: auto; }
+  @media (max-width: 720px), (pointer: coarse) {
+    header button, header select { min-height: 42px; }
+    header label { display: inline-flex; align-items: center; gap: 6px; min-height: 42px; }
+    header input[type=checkbox] { width: 20px; height: 20px; }
+  }
+  @media (max-width: 720px) {
+    header { padding: 8px 12px; gap: 6px 8px; }
+    header h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #meta { order: 1; margin: 0; }
+    header > label { order: 2; }
+    header > a, header > button { order: 3; }
+    header > a, header > button { flex: 1 1 28%; white-space: nowrap; }
+    header > a button { width: 100%; padding: 5px 4px; }
+    header > label { flex: 1 1 40%; }
+    header select { font-size: 16px; }
+    .hide-sm { display: none; }
+    #log { padding: 10px 12px 40px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>#<span id="slugTitle"></span> chat</h1>
+  <a id="watchBtn" href="#" style="font-size:13px;text-decoration:none"><button>▶ recordings</button></a>
+  <label>date <select id="dateSel"></select></label>
+  <label><input type="checkbox" id="auto" checked> auto-refresh</label>
+  <a id="dlBtn" href="#" style="font-size:13px"><button>⬇ <span class="hide-sm">download </span>log</button></a>
+  <button id="scrollBtn">⤓ bottom</button>
+  <span id="meta">loading…</span>
+</header>
+<div id="log"></div>
+
+<script>
+const SLUG = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
+document.getElementById('slugTitle').textContent = SLUG;
+document.title = `Chat — ${SLUG}`;
+document.getElementById('watchBtn').href = '/#recordings';
+// token ids are numeric for Kick-native emotes, ULIDs for 7TV-native ones
+const EMOTE_RE = /\[emote:([^\]:]+):([^\]]+)\]/g;
+const WORD_RE = /[A-Za-z0-9_]+/g;   // bare-word emote matching (7TV on Kick = plain words)
+let emotes = {};
+let emoteCount = 0;
+const seen = new Set();  // message ids already rendered (dedupe on auto-refresh)
+
+// Safe for both element text and quoted attributes (chat content is untrusted).
+const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC_MAP[c]);
+async function getJson(url) {
+  const r = await fetch(url);
+  if (r.status === 401) throw new Error('login required — sign in on the recorder page (/) and reload');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function renderPlain(text) {
+  // On Kick, 7TV emotes are NOT tokenized — the 7TV extension swaps plain
+  // words for images client-side, so raw chat just contains e.g. "OSS".
+  // Match whole words case-insensitively against the emote map, like the
+  // extension does (channel set wins over global; map keys are lowercase).
+  if (!text) return '';
+  if (!emoteCount) return esc(text);
+  let out = '', last = 0;
+  WORD_RE.lastIndex = 0;
+  let w;
+  while ((w = WORD_RE.exec(text)) !== null) {
+    const e = emotes[w[0].toLowerCase()];
+    if (!e) continue;
+    out += esc(text.slice(last, w.index)) +
+           `<img class="emote" src="${esc(e.url)}" alt="${esc(w[0])}" title="${esc(w[0])}" loading="lazy" onerror="emoteFail(this)">`;
+    last = w.index + w[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+
+function renderContent(text) {
+  let out = '', last = 0;
+  for (const m of text.matchAll(EMOTE_RE)) {
+    out += renderPlain(text.slice(last, m.index));
+    const id = m[1], name = m[2];
+    const e = emotes[name.toLowerCase()];
+    if (e) out += `<img class="emote" src="${esc(e.url)}" alt="${esc(name)}" title="${esc(name)}" loading="lazy">`;
+    else if (/^\d+$/.test(id)) out += `<img class="emote" src="https://files.kick.com/emotes/${id}/fullsize" alt="${esc(name)}" title="${esc(name)}" loading="lazy" onerror="emoteFail(this)">`;
+    else out += `<span class="ENAME">:${esc(name)}:</span>`;   // 7TV emote not in our set
+    last = m.index + m[0].length;
+  }
+  return out + renderPlain(text.slice(last));
+}
+
+// kicked emote didn't load (deleted/restricted) -> back to :name: text
+function emoteFail(img) {
+  const s = document.createElement('span');
+  s.className = 'ENAME';
+  s.textContent = ':' + img.alt + ':';
+  img.replaceWith(s);
+}
+
+function renderMsg(m) {
+  if (!(m.content || '').trim()) return '';  // skip empty/deleted-message events
+  const badges = (m.badges || []).filter(b => b.image)
+    .map(b => `<img class="badge" src="${esc(b.image)}" alt="${esc(b.name)}" title="${esc(b.name)}" loading="lazy">`).join('');
+  const time = m.t ? new Date(m.t).toLocaleTimeString() : '';
+  const c = m.color || '';
+  const color = c ? (c.startsWith('#') ? c : '#' + c) : '#9ad1ff';
+  return `<div class="msg"><span class="t">${time}</span>${badges}` +
+         `<span class="u" style="color:${esc(color)}">${esc(m.user)}</span>` +
+         `${renderContent(m.content || '')}</div>`;
+}
+
+async function loadDates() {
+  const h = await getJson('/chatrec/status');
+  const info = (h.channels || {})[SLUG] || {};
+  const sel = document.getElementById('dateSel');
+  const days = (info.days && info.days.length) ? info.days : [new Date().toISOString().slice(0, 10)];
+  sel.innerHTML = days.map(d => `<option value="${d}">${d}</option>`).join('');
+  updateDownload();
+}
+
+function updateDownload() {
+  const date = document.getElementById('dateSel').value;
+  document.getElementById('dlBtn').href = `/chatrec/download/${encodeURIComponent(SLUG)}?date=${encodeURIComponent(date)}`;
+}
+
+async function load(append) {
+  const date = document.getElementById('dateSel').value;
+  const url = `/chatrec/messages/${encodeURIComponent(SLUG)}?date=${encodeURIComponent(date)}&limit=500`;
+  const r = await fetch(url);
+  if (!r.ok) { document.getElementById('meta').textContent = 'error ' + r.status; return; }
+  const j = await r.json();
+  const log = document.getElementById('log');
+  if (!append) { log.innerHTML = ''; seen.clear(); }
+  let added = 0;
+  for (const m of j.messages) {
+    if (m.id && seen.has(m.id)) continue;
+    if (m.id) seen.add(m.id);
+    const html = renderMsg(m);
+    if (html) { log.insertAdjacentHTML('beforeend', html); added++; }
+  }
+  document.getElementById('meta').textContent =
+    `${j.count} messages · ${date}` + (j.count >= 500 ? ' (showing latest 500)' : '');
+  if (added && (document.getElementById('auto').checked || !append)) {
+    window.scrollTo({top: document.body.scrollHeight});
+  }
+}
+
+async function boot() {
+  try {
+    const e = await getJson(`/chatrec/emotes/${encodeURIComponent(SLUG)}`);
+    emotes = e.emotes || {};
+    emoteCount = Object.keys(emotes).length;
+  } catch (err) { /* render emotes as :name: */ }
+  await loadDates();
+  const sel = document.getElementById('dateSel');
+  const today = new Date().toISOString().slice(0, 10);
+  if (![...sel.options].some(o => o.value === today)) sel.selectedIndex = 0;
+  else sel.value = today;
+  updateDownload();
+  await load(false);
+  sel.onchange = () => { updateDownload(); load(false); };
+  document.getElementById('scrollBtn').onclick = () => window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'});
+  setInterval(() => { if (document.getElementById('auto').checked) load(true); }, 5000);
+}
+boot().catch(e => { document.getElementById('meta').textContent = e.message; });
+</script>
+</body>
+</html>
