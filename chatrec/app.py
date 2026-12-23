@@ -29,6 +29,7 @@ from fastapi.routing import APIRoute
 import main  # streamerREC app module — same process: shares channels + RECORDINGS_DIR
 
 from . import kick, twitch
+from .categories import CategoryTracker
 from .disk import DiskGuard
 from .live import LiveTracker
 from .seventv import SevenTV
@@ -444,7 +445,8 @@ def mount(app) -> None:
                 manager.start()
             tasks = [asyncio.create_task(guard.loop()),
                      asyncio.create_task(watch_loop()),
-                     asyncio.create_task(LiveTracker(main, _slug_of).loop())]
+                     asyncio.create_task(LiveTracker(main, _slug_of).loop()),
+                     asyncio.create_task(CategoryTracker(main, _slug_of).loop())]
             try:
                 yield
             finally:

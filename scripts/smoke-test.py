@@ -166,6 +166,8 @@ def check_recordings():
         check(f"record {site}", good, "; ".join(why) or "no recording was made")
         if good:
             done[site] = good[0]["id"]
+    marks = [[c["name"] for c in r.get("categories") or []] for r in api("/api/recordings") if r.get("platform") == "Kick"]
+    check("categories Kick", any(marks), f"per recording: {marks}")
     for site, names in (("Kick", kick), ("Twitch", [(f"twitch.{t}", own) for t, own in twitch])):
         counts, emotes = [], []
         for n, own in names:
@@ -299,8 +301,9 @@ def check_ui(done):
             err = b.js("document.querySelector('video').error?.message||''")
             # Chromium builds without H.264 cannot decode the video; ffprobe has checked the file.
             chat = site == "YouTube" or b.wait("document.querySelectorAll('.msg').length>0")
-            check(f"ui player {site}", text == label and chat,
-                  f"button {text!r}, {b.js('document.querySelectorAll(`.msg`).length')} messages, "
+            cats = b.js("document.querySelectorAll('#cats .chips button').length")
+            check(f"ui player {site}", text == label and chat and (site != "Kick" or cats),
+                  f"button {text!r}, {b.js('document.querySelectorAll(`.msg`).length')} messages, {cats} category marks, "
                   f"video {'loaded' if played and not err else err or 'not loaded'}")
         b.open("/chatrec")
         check("ui chat overview", b.wait("/Twitch/.test(document.body.innerText)&&/Kick/.test(document.body.innerText)"))
