@@ -11,15 +11,17 @@ data) load without a session.
 | Method | Path | Description |
 |---|---|---|
 | GET | `/chatrec` | Chat recorder overview page |
-| GET | `/chatrec/status` | `{connected, last_error, chat_dir, channels: {slug: {live, days}}}` |
+| GET | `/chatrec/status` | `{connected, last_error, chat_dir, channels: {slug: {platform, connected, live, days}}}` |
 | GET | `/chatrec/messages/<slug>?date=YYYY-MM-DD&limit=500` | Messages of one UTC day (`limit` ≤ 2000; default today) |
 | GET | `/chatrec/replay/<slug>?start=<unix>&end=<unix>` | All messages in a time window, across days, no limit (`end` optional) |
-| GET | `/chatrec/emotes/<slug>` | Merged 7TV map `{slug, count, emotes: {lowercase name: {id, name, url}}}` |
+| GET | `/chatrec/emotes/<slug>` | Merged 7TV map `{slug, count, emotes: {name: {id, url, animated}}}` (names are lowercase for Kick, exact for Twitch) |
 | GET | `/chatrec/download/<slug>?date=YYYY-MM-DD` | Raw JSONL log file |
 | GET | `/chatrec/view/<slug>` | Live chat viewer page |
 | GET | `/chatrec/watch` | Redirects to the Recordings tab |
 | GET | `/chatrec/watch/<rec-id>` | Offline player for one recording |
 | GET | `/api/files/<rec-id>` | Recording file with HTTP Range support (206) for in-browser playback |
+
+`<slug>` is the channel name on Kick and `twitch.<name>` on Twitch.
 
 ## Upstream streamerREC (most useful)
 

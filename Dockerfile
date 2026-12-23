@@ -32,11 +32,11 @@ RUN set -e; for p in /tmp/patches/*.py; do python "$p"; done; rm -rf /tmp/patche
 
 # yt-dlp + curl_cffi (curl_cffi provides the TLS impersonation Kick requires;
 # the standalone yt-dlp binary upstream uses does NOT bundle it).
-# websockets: used by the integrated Kick chat recorder (chatrec/).
+# websockets: used by the integrated chat recorder (chatrec/).
 # Layer is cached — use `docker compose build --no-cache` to also refresh yt-dlp.
 RUN pip install --no-cache-dir -r /app/requirements.txt yt-dlp curl_cffi websockets
 
-# Integrated Kick chat recorder (runs in the same process as streamerREC;
+# Integrated chat recorder (runs in the same process as streamerREC;
 # entrypoint is chatrec.entry, which mounts it onto streamerREC's app).
 COPY chatrec/ /app/chatrec/
 

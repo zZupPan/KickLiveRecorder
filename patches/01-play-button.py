@@ -25,7 +25,7 @@ swap(r'    <div class="rec-act">\n',
      '    <div class="rec-act">\n'
      """      <a class="ibtn play" href="/chatrec/watch/${r.id}" onclick="history.replaceState(null,'','#recordings')">"""
      '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>'
-     "${(r.platform||'').toLowerCase()==='kick'?'Play + chat':'Play'}</a>\n",
+     "${['kick','twitch'].includes((r.platform||'').toLowerCase())?'Play + chat':'Play'}</a>\n",
      "recording action row")
 swap(r"toast\('Logged in'\);await loadAcc\(\);closeAcc\(\);fetchChannels\(\)",
      "toast('Logged in');await loadAcc();closeAcc();fetchChannels();fetchRecordings()", "login handler")

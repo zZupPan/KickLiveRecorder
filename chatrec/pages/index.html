@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kick Chat Recording</title>
+<title>Chat Recording</title>
 <style>
   :root { color-scheme: dark; }
   body { font-family: system-ui, sans-serif; background: #0f1115; color: #e6e6e6; margin: 0; padding: 24px; }
@@ -38,7 +38,7 @@
 </style>
 </head>
 <body>
-<h1>Kick chat recording</h1>
+<h1>Chat recording</h1>
 <div class="sub" id="status">loading…</div>
 
 <div class="card">
@@ -47,8 +47,9 @@
     <tbody id="rows"></tbody>
   </table>
   <div class="sub" style="margin:10px 0 0">
-    Channels are managed in the <a href="/">StreamRec UI</a> — every monitored Kick channel
-    is recorded here automatically. Logs: <code>&lt;recordings&gt;/chatrec/&lt;channel&gt;/YYYY-MM-DD.jsonl</code>
+    Channels are managed in the <a href="/">StreamRec UI</a> — every monitored Kick and
+    Twitch channel is recorded here automatically. Logs: <code>&lt;recordings&gt;/chatrec/&lt;channel&gt;/YYYY-MM-DD.jsonl</code>
+    (Twitch: <code>twitch.&lt;channel&gt;</code>)
   </div>
 </div>
 
@@ -66,7 +67,7 @@ async function refresh() {
   const st = document.getElementById('status');
   try {
     const h = await getJson('/chatrec/status');
-    st.innerHTML = `Chat WebSocket: <span class="${h.connected ? 'ok' : 'bad'}">${h.connected ? 'connected' : 'disconnected'}</span>` +
+    st.innerHTML = `Chat connection: <span class="${h.connected ? 'ok' : 'bad'}">${h.connected ? 'connected' : 'disconnected'}</span>` +
       ` · recording ${Object.keys(h.channels).length} channel(s)` +
       (h.last_error ? ` · <span class="bad">${esc(h.last_error)}</span>` : '');
     const rows = document.getElementById('rows');
@@ -74,15 +75,15 @@ async function refresh() {
     for (const [slug, info] of Object.entries(h.channels)) {
       const tr = document.createElement('tr');
       const days = (info.days || []).join(', ') || '—';
-      tr.innerHTML = `<td>${esc(slug)}</td>` +
-        `<td><span class="pill ${h.connected ? 'live' : 'off'}">${h.connected ? 'recording' : 'WS down'}</span></td>` +
+      tr.innerHTML = `<td>${esc(slug.replace(/^twitch\./, ''))} <span class="pill off">${info.platform === 'twitch' ? 'Twitch' : 'Kick'}</span></td>` +
+        `<td><span class="pill ${info.connected ? 'live' : 'off'}">${info.connected ? 'recording' : 'disconnected'}</span></td>` +
         `<td>${days}</td>` +
         `<td><a href="/#recordings" target="_blank"><button>▶ recordings</button></a> ` +
         `<a href="/chatrec/view/${encodeURIComponent(slug)}" target="_blank"><button>chat viewer</button></a></td>`;
       rows.appendChild(tr);
     }
     if (!Object.keys(h.channels).length) {
-      rows.innerHTML = '<tr><td colspan="4" style="color:#8b93a7">No Kick channels being recorded — add one in the StreamRec UI.</td></tr>';
+      rows.innerHTML = '<tr><td colspan="4" style="color:#8b93a7">No Kick or Twitch channels being recorded — add one in the StreamRec UI.</td></tr>';
     }
   } catch (e) {
     st.textContent = 'cannot load status: ' + e.message;

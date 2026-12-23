@@ -1,6 +1,6 @@
 # StreamRec — Kick/stream recorder with integrated chat recording,
 # deployable via Docker Compose or a stack manager (Portainer, Dockhand, ...).
-# One container = video recording + Kick chat recording (with 7TV emotes).
+# One container = video recording + Kick and Twitch chat recording (with 7TV emotes).
 # All persistent state lives in the recordings volume (videos, state.json,
 # chatrec/ chat logs), so no host paths are bound into the container.
 services:

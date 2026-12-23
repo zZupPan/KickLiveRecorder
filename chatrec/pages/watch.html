@@ -103,9 +103,15 @@ const kickSlug = rec => {
   const m = u.match(/kick\.com\/([^\/\?#]+)/i);
   return m ? m[1].toLowerCase() : '';
 };
-const isKick = rec => (rec.platform || '').toLowerCase() === 'kick' && !!kickSlug(rec);
+// Storage key of the recording's chat ('' = platform without chat recording)
+const chatSlug = rec => {
+  const p = (rec.platform || '').toLowerCase();
+  if (p === 'kick') return kickSlug(rec);
+  const m = p === 'twitch' && (rec.url || '').match(/twitch\.tv\/([a-z0-9_]+)/i);
+  return m ? 'twitch.' + m[1].toLowerCase() : '';
+};
 
-// Kick-native emote image failed to load (deleted/restricted) -> back to :name: text.
+// Emote image failed to load (deleted/restricted) -> back to :name: text.
 // Top-level on purpose: the inline onerror handler resolves it on window.
 function emoteFail(img) {
   const s = document.createElement('span');
@@ -127,10 +133,11 @@ async function playerMode() {
     return;
   }
 
-  const slug = isKick(rec) ? kickSlug(rec) : '';
+  const slug = chatSlug(rec);
+  const twitch = slug.startsWith('twitch.');
   const startTs = rec.started_at || rec.created_at;          // unix seconds (UTC)
   const live = rec.status === 'recording' || rec.status === 'starting';
-  const title = rec.channel_display_name || slug || rec.platform || 'recording';
+  const title = rec.channel_display_name || slug.replace(/^twitch\./, '') || rec.platform || 'recording';
 
   document.title = `Watch — ${title}`;
   document.body.classList.add('watch');
@@ -153,7 +160,7 @@ async function playerMode() {
       </div>
       <div class="chatpane">
         <div class="chat-head">
-          <span id="chatInfo">${slug ? 'chat replay — synced to video' : 'no chat (not a Kick recording)'}</span>
+          <span id="chatInfo">${slug ? 'chat replay — synced to video' : 'no chat (recorded for Kick and Twitch only)'}</span>
         </div>
         <div id="chatlog"></div>
       </div>
@@ -204,7 +211,24 @@ async function playerMode() {
     }
     return out + renderPlain(text.slice(last));
   }
-  let emotes = {};
+  // Twitch: native emotes come as [id, first, last] positions (in code points); in the
+  // rest, 7TV names are whole words separated by spaces and are case-sensitive.
+  function renderTwitch(text, native) {
+    const chars = Array.from(text);
+    const words = s => s.split(/(\s+)/).map(w => emotes[w]
+      ? `<img class="emote" src="${esc(emotes[w].url)}" alt="${esc(w)}" title="${esc(w)}" loading="lazy" onerror="emoteFail(this)">`
+      : esc(w)).join('');
+    let out = '', last = 0;
+    for (const [id, a, b] of native || []) {
+      if (a < last || b >= chars.length) continue;
+      const name = chars.slice(a, b + 1).join('');
+      out += words(chars.slice(last, a).join('')) +
+        `<img class="emote" src="https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/2.0" alt="${esc(name)}" title="${esc(name)}" loading="lazy" onerror="emoteFail(this)">`;
+      last = b + 1;
+    }
+    return out + words(chars.slice(last).join(''));
+  }
+  let emotes = Object.create(null);
   let emoteCount = 0;
   function msgHtml(m) {
     const badges = (m.badges || []).filter(b => b.image)
@@ -215,7 +239,7 @@ async function playerMode() {
     const seek = m.ts != null ? ` data-ts="${m.ts}"` : '';
     return `<div class="msg"${seek}><span class="t">${time}</span>${badges}` +
            `<span class="u" style="color:${esc(color)}">${esc(m.user)}</span>` +
-           `${renderContent(m.content || '')}</div>`;
+           `${twitch ? renderTwitch(m.content || '', m.emotes) : renderContent(m.content || '')}</div>`;
   }
 
   function cutoff() {
@@ -259,10 +283,10 @@ async function playerMode() {
         getJson(`/chatrec/emotes/${encodeURIComponent(slug)}`).catch(() => ({ emotes: {} })),
         getJson(`${replayUrl}${Math.max(0, startTs - 120)}${end}`),   // small grace before start
       ]);
-      emotes = em.emotes || {};
+      emotes = Object.assign(Object.create(null), em.emotes);
       emoteCount = Object.keys(emotes).length;
       addMessages(chat.messages);
-      info.textContent = live ? 'chat — live' : `chat replay — ${msgs.length} messages synced to video`;
+      info.textContent = live ? 'chat — live' : !msgs.length ? 'no chat was recorded during this video' : `chat replay — ${msgs.length} messages synced to video`;
       if (live) setInterval(async () => {
         const last = msgs.length ? msgs[msgs.length - 1].ts : startTs;
         try { addMessages((await getJson(replayUrl + last)).messages); reveal(); }

@@ -1,6 +1,6 @@
-"""Kick chat recorder — integrated into the streamerREC app (same process).
+"""Kick and Twitch chat recorder — integrated into the streamerREC app (same process).
 
-Watches streamerREC's channel list, records Kick livestream chat (JSONL)
+Watches streamerREC's channel list, records livestream chat (JSONL)
 with 7TV emote support, and serves the chat UI under /chatrec.
 
 Wire-up (see entry.py):
@@ -18,6 +18,7 @@ import logging
 import mimetypes
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -27,8 +28,8 @@ from fastapi.routing import APIRoute
 
 import main  # streamerREC app module — same process: shares channels + RECORDINGS_DIR
 
+from . import kick, twitch
 from .disk import DiskGuard
-from .kick import KickChannel, KickChatManager, resolve_channel
 from .live import LiveTracker
 from .seventv import SevenTV
 
@@ -58,7 +59,7 @@ AUTH = [Depends(main.require_auth)]
 
 def _check_slug(slug: str) -> str:
     """Slugs become directory names — never let one escape CHATREC_DIR."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", slug):
+    if not re.fullmatch(r"(?:twitch\.)?[A-Za-z0-9_-]{1,100}", slug):
         raise HTTPException(400, "invalid channel")
     return slug
 
@@ -162,7 +163,7 @@ store = Store(CHATREC_DIR)
 seventv = SevenTV(CHATREC_DIR)
 
 
-async def _handle_message(ch: KickChannel, msg: dict) -> None:
+async def _handle_kick(ch: kick.KickChannel, msg: dict) -> None:
     sender = msg.get("sender") or {}
     ident = sender.get("identity") or {}
     badges = []
@@ -179,7 +180,14 @@ async def _handle_message(ch: KickChannel, msg: dict) -> None:
     store.ensure_writer(ch.slug)
 
 
-manager = KickChatManager(on_message=_handle_message)
+async def _handle_twitch(ch: twitch.TwitchChannel, msg: dict) -> None:
+    store.note_message(ch.slug, msg)
+    store.ensure_writer(ch.slug)
+
+
+PLATFORMS = {"kick": kick, "twitch": twitch}
+managers = {"kick": kick.KickChatManager(_handle_kick),
+            "twitch": twitch.TwitchChatManager(_handle_twitch)}
 guard = DiskGuard(main)
 
 
@@ -195,32 +203,49 @@ def _slug_of(ch: dict) -> str:
     return ""
 
 
+def _platform_of(slug: str) -> str:
+    return "twitch" if slug.startswith(twitch.PREFIX) else "kick"
+
+
+def _chat_slug(ch: dict) -> str:
+    """Storage key of the channel's chat, or "" when its chat cannot be recorded."""
+    platform = (ch.get("platform") or "").lower()
+    if platform == "kick":
+        return _slug_of(ch)
+    login = twitch.login_of(ch.get("url")) if platform == "twitch" else ""
+    return twitch.PREFIX + login if login else ""
+
+
 async def watch_loop() -> None:
-    """Record chat for every Kick channel streamerREC monitors."""
+    """Record chat for every Kick and Twitch channel streamerREC monitors."""
+    missing: dict[str, float] = {}  # channel that does not exist -> time of the next try
     while True:
         try:
             desired: dict[str, str] = {}
             for _cid, ch in list(getattr(main, "channels", {}).items()) if not guard.paused else []:
-                if (ch.get("platform") or "").lower() != "kick" or not ch.get("monitoring", True):
-                    continue
-                slug = _slug_of(ch)
+                slug = _chat_slug(ch) if ch.get("monitoring", True) else ""
                 if slug:
                     desired[slug] = _cid
             for slug in desired:
-                if slug not in manager.channels:
+                platform = _platform_of(slug)
+                manager = managers[platform]
+                if slug not in manager.channels and time.monotonic() >= missing.get(slug, 0):
                     try:
                         ch = await manager.add_channel(slug)
                     except Exception as exc:
                         log.warning("chatrec: cannot watch %s: %s", slug, exc)
+                        if isinstance(exc, ValueError):
+                            missing[slug] = time.monotonic() + 300
                         continue
-                    asyncio.create_task(seventv.get_emotes(ch.user_id, slug))
+                    asyncio.create_task(seventv.get_emotes(ch.user_id, slug, platform))
                     store.ensure_writer(slug)
                     log.info("chatrec: recording chat for %s", slug)
-            for slug in list(manager.channels):
-                if slug not in desired:
-                    await manager.remove_channel(slug)
-                    log.info("chatrec: stopped chat for %s (%s)", slug,
-                             "disk limit" if guard.paused else "removed/unmonitored")
+            for manager in managers.values():
+                for slug in list(manager.channels):
+                    if slug not in desired:
+                        await manager.remove_channel(slug)
+                        log.info("chatrec: stopped chat for %s (%s)", slug,
+                                 "disk limit" if guard.paused else "removed/unmonitored")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -232,14 +257,18 @@ async def watch_loop() -> None:
 @router.get("/status", dependencies=AUTH)
 async def status() -> dict:
     out = {}
-    for slug in manager.channels:
-        out[slug] = {
-            "live": bool(manager.channels[slug].live),
-            "days": store.days_available(slug)[:7],
-        }
+    for platform, manager in managers.items():
+        for slug in manager.channels:
+            out[slug] = {
+                "platform": platform,
+                "connected": manager.connected,
+                "live": any(c.get("is_live") for c in main.channels.values() if _chat_slug(c) == slug),
+                "days": store.days_available(slug)[:7],
+            }
+    active = [m for m in managers.values() if m.channels] or [managers["kick"]]
     return {
-        "connected": manager.connected,
-        "last_error": manager.last_error or None,
+        "connected": all(m.connected for m in active),
+        "last_error": "; ".join(f"{m.name}: {m.last_error}" for m in active if m.last_error) or None,
         "chat_dir": str(CHATREC_DIR),
         "channels": out,
     }
@@ -274,20 +303,21 @@ def replay(slug: str,
 @router.get("/emotes/{slug}", dependencies=AUTH)
 async def channel_emotes(slug: str) -> dict:
     _check_slug(slug)
-    ch = manager.channels.get(slug)
+    platform = _platform_of(slug)
+    ch = managers[platform].channels.get(slug)
     if ch is not None:
         user_id = ch.user_id
     else:
         # Channel not currently monitored (e.g. replaying an old recording):
         # reuse the user_id from the on-disk 7TV cache, else resolve on demand
-        # (the Kick channel API also works for offline channels).
+        # (the channel APIs also work for offline channels).
         user_id = _cached_user_id(slug)
         if user_id is None:
             try:
-                user_id = (await resolve_channel(slug)).user_id
+                user_id = (await PLATFORMS[platform].resolve_channel(slug)).user_id
             except Exception:
                 raise HTTPException(404, "channel not being recorded")
-    emotes = await seventv.get_emotes(user_id, slug)
+    emotes = await seventv.get_emotes(user_id, slug, platform)
     return {"slug": slug, "count": len(emotes), "emotes": emotes}
 
 
@@ -410,7 +440,8 @@ def mount(app) -> None:
     @asynccontextmanager
     async def lifespan(app_):
         async with orig(app_):
-            manager.start()
+            for manager in managers.values():
+                manager.start()
             tasks = [asyncio.create_task(guard.loop()),
                      asyncio.create_task(watch_loop()),
                      asyncio.create_task(LiveTracker(main, _slug_of).loop())]
@@ -420,6 +451,6 @@ def mount(app) -> None:
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                await manager.stop()
+                await asyncio.gather(*(m.stop() for m in managers.values()))
 
     app.router.lifespan_context = lifespan

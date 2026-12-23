@@ -6,30 +6,47 @@ chat routes onto it).
 
 ## How recording works
 
-1. Every 10 s a watch loop reads streamerREC's channel list. Each **Kick**
-   channel gets a chat subscription; removed channels are unsubscribed.
-   Chat is recorded the whole time a channel is monitored, live or not.
-2. The channel slug is resolved through `https://kick.com/api/v2/channels/<slug>`
+Every 10 s a watch loop reads streamerREC's channel list. Each **Kick** and
+**Twitch** channel gets a chat subscription; removed channels are unsubscribed.
+Chat is recorded the whole time a channel is monitored, live or not. No account or
+API key is needed. Both connections reconnect by themselves: after 1 s, doubling up
+to 60 s while failures repeat, and back to 1 s once a connection has lasted 30 s.
+Messages sent while disconnected are lost.
+
+### Kick
+
+1. The channel slug is resolved through `https://kick.com/api/v2/channels/<slug>`
    (via `curl_cffi` browser impersonation — Kick is behind Cloudflare). This
    yields the `chatroom.id` and the streamer's `user_id`.
-3. One anonymous WebSocket to Kick's public Pusher endpoint
+2. One anonymous WebSocket to Kick's public Pusher endpoint
    (`wss://ws-us2.pusher.com/app/…`) subscribes to
-   `chatrooms.<chatroom_id>.v2` for all channels. No Kick account or API key
-   is needed. The connection auto-reconnects and resubscribes: after 1 s,
-   doubling up to 60 s while failures repeat, and back to 1 s once a
-   connection has lasted 30 s.
-4. Each `App\Events\ChatMessageEvent` is appended to the day's log.
+   `chatrooms.<chatroom_id>.v2` for all channels.
+3. Each `App\Events\ChatMessageEvent` is appended to the day's log.
+
+### Twitch
+
+1. The user id (for 7TV) and the badge images come from `https://gql.twitch.tv/gql`,
+   the API of the Twitch website.
+2. One read-only guest connection (`justinfan…`) to `wss://irc-ws.chat.twitch.tv`
+   joins all channels. It is only open while a Twitch channel is monitored. Joins
+   are spaced out to stay under Twitch's limit of 20 per 10 s.
+3. Each chat message, and the text of resubscription and similar notices, is
+   appended to the day's log. Deleted messages stay in the log.
 
 ## Log format
 
 `/recordings/chatrec/<channel>/YYYY-MM-DD.jsonl` — one JSON object per line,
-days are **UTC**:
+days are **UTC**. Twitch channels use the folder `twitch.<channel>`, so a Kick and a
+Twitch channel with the same name stay separate:
 
 ```json
 {"t": "2026-12-21T18:11:05+00:00", "id": "a1b2…", "user": "Diersent",
  "color": "#FF9D00", "badges": [{"name": "subscriber", "image": "https://…"}],
  "content": "to som vedel [emote:1198289:exampleKek] OSS"}
 ```
+
+Twitch messages can have an extra `"emotes": [["25", 0, 4]]`: the id and the first
+and last character position of each Twitch emote in `content`.
 
 The raw message text is stored unchanged; emotes are resolved only when
 rendering, so logs stay valid even if emote sets change later.
@@ -39,31 +56,34 @@ Download a day's log from the viewer, or via
 
 ## Emote rendering
 
-Viewer (`view.html`) and offline player (`watch.html`) render three kinds of
+Viewer (`view.html`) and offline player (`watch.html`) render these
 emotes:
 
 | Kind | How it appears in the raw chat | Image source |
 |---|---|---|
 | Kick channel / global / **collectibles** | `[emote:<numeric id>:<name>]` | `https://files.kick.com/emotes/<id>/fullsize` |
 | 7TV emote sent as a token | `[emote:<ULID>:<name>]` | 7TV map lookup by name |
+| Twitch emote | the emote name; position in the `emotes` field | `https://static-cdn.jtvnw.net/emoticons/v2/<id>/default/dark/2.0` |
 | **7TV emote as plain word** | just the word, e.g. `OSS` | 7TV map lookup by word |
 
 ### Why 7TV emotes are plain words
 
-On Kick, 7TV emotes are not part of the chat protocol. Viewers with the 7TV
-(or similar) browser extension type the emote name, Kick sends it as normal
+7TV emotes are not part of the Kick or Twitch chat protocol. Viewers with the 7TV
+(or similar) browser extension type the emote name, the site sends it as normal
 text, and the extension swaps known words for images on each viewer's
 screen. Without the extension everyone sees the word.
 
 KickLiveRecorder does the same thing at render time:
 
-- The 7TV set is fetched from `https://7tv.io/v3/users/kick/<Kick user_id>`
+- The 7TV set is fetched from `https://7tv.io/v3/users/<kick or twitch>/<user_id>`
   (the **user id**, not the channel id or chatroom id) and merged with the
   7TV global set (channel emotes win). Cached in
   `chatrec/<channel>/emotes.json` for 24 h; global set cached 1 h in memory.
   If 7TV is unreachable, the last known set is used and nothing is cached,
   so the next page load retries.
-- After token emotes are rendered, the remaining text is split into words
+- **Twitch:** the text is split at spaces, and each word must match an emote name
+  exactly, including upper and lower case.
+- **Kick:** after token emotes are rendered, the remaining text is split into words
   (`[A-Za-z0-9_]+`). Each word is matched **case-insensitively** against the
   set. `OSS`, `oss!!!`, `(OSS)` render as the emote; `possible` does not
   match `oss` (whole words only).
@@ -76,10 +96,11 @@ resolves it on demand.
 
 Known limitations:
 
+- Only native and 7TV emotes are shown; BetterTTV and FrankerFaceZ emotes stay text.
 - A word that happens to equal an emote name is always rendered as the emote
   (same behaviour as the 7TV extension).
 - Emote names containing characters outside `A–Z a–z 0–9 _` (rare) are not
-  matched as plain words.
+  matched as plain words on Kick.
 - The current emote set is used, not the set as it was when the message was
   sent — emotes removed from the channel since then show as text.
 

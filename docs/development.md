@@ -5,10 +5,12 @@
 ```
 Dockerfile                image build: upstream streamerREC + patches + chatrec
 docker-compose.yml        deploy file (pull-only)
-chatrec/                  Kick chat recorder, runs inside the streamerREC process
+chatrec/                  Kick + Twitch chat recorder, runs inside the streamerREC process
   entry.py                uvicorn entrypoint: streamerREC app + chatrec mounted
   app.py                  routes, watch loop, JSONL store, /api/files range endpoint
+  connection.py           shared reconnect logic of the chat clients
   kick.py                 Kick channel resolver + Pusher WebSocket client
+  twitch.py               Twitch channel resolver + IRC WebSocket client
   seventv.py              7TV emote set client + cache
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit

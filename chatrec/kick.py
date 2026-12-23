@@ -11,19 +11,18 @@ Protocol (verified 2026-12-21):
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import websockets
 from curl_cffi.requests import AsyncSession
 
+from .connection import ChatConnection
+
 log = logging.getLogger("kickws")
 
 WS_URL_DEFAULT = "wss://ws-us2.pusher.com/app/34bf7a0ff419a2a775b9?protocol=7"
-STABLE_AFTER = 30  # s; a connection that lived this long resets the reconnect delay
 CHANNEL_API = "https://kick.com/api/v2/channels/{slug}"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -36,7 +35,6 @@ class KickChannel:
     chatroom_id: int
     channel_id: int
     user_id: int
-    live: bool = False
 
 
 async def resolve_channel(slug: str) -> KickChannel:
@@ -58,22 +56,18 @@ async def resolve_channel(slug: str) -> KickChannel:
         chatroom_id=int(d["chatroom"]["id"]),
         channel_id=int(d["id"]),
         user_id=int(d["user_id"]),
-        live=bool(d.get("is_live")),
     )
 
 
-class KickChatManager:
+class KickChatManager(ChatConnection):
     """Maintains one Pusher connection subscribed to all known channels."""
 
+    name = "Kick"
+
     def __init__(self, on_message, ws_url: str = ""):
-        self.on_message = on_message  # async fn(KickChannel, msg_dict)
+        super().__init__(on_message)
         self.ws_url = ws_url or WS_URL_DEFAULT
-        self.channels: dict[str, KickChannel] = {}
         self._room_to_slug: dict[int, str] = {}
-        self._task: asyncio.Task | None = None
-        self._stop = asyncio.Event()
-        self.connected = False
-        self.last_error = ""
 
     # -- public API ---------------------------------------------------------
     async def add_channel(self, slug: str) -> KickChannel:
@@ -97,46 +91,7 @@ class KickChatManager:
                     pass  # connection already gone — it will be resubscribed on reconnect anyway
         log.info("removed channel %s", slug)
 
-    def start(self) -> None:
-        self._stop.clear()
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._run())
-
-    async def stop(self) -> None:
-        self._stop.set()
-        if self._ws is not None:
-            try:
-                await self._ws.close()
-            except Exception:
-                pass
-
     # -- internals ----------------------------------------------------------
-    _ws: object = None
-
-    async def _run(self) -> None:
-        backoff = 1
-        while not self._stop.is_set():
-            started = time.monotonic()
-            try:
-                await self._run_once()
-                error = "connection closed by server"
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                error = str(exc) or type(exc).__name__
-            self.connected = False
-            if self._stop.is_set():
-                break
-            if time.monotonic() - started >= STABLE_AFTER:
-                backoff = 1
-            self.last_error = error
-            log.warning("chat connection error: %s (reconnect in %ss)", error, backoff)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=backoff)
-            except asyncio.TimeoutError:
-                pass
-            backoff = min(backoff * 2, 60)
-
     async def _run_once(self) -> None:
         async with websockets.connect(self.ws_url, max_size=2**23, open_timeout=20) as ws:
             self._ws = ws

@@ -1,12 +1,12 @@
 # KickLiveRecorder
 
-Self-hosted recorder for **Kick live streams and their chat** — one Docker
-container, one port. Records the video, records the chat (with Kick and
+Self-hosted recorder for **Kick and Twitch live streams and their chat** — one
+Docker container, one port. Records the video, records the chat (with native and
 **7TV emotes**), and lets you watch any recording **offline with the chat
 replayed in sync**, right inside the web app.
 
 Channels can be added from **Kick, Twitch and YouTube**; chat is recorded for Kick
-only.
+and Twitch.
 
 > [!IMPORTANT]
 > **Based on [streamerREC](https://github.com/co-te/streamerREC)** by co-te (MIT),
@@ -32,7 +32,8 @@ only.
 **Features**
 
 - Records monitored channels automatically when they go live
-- Records Kick chat with Kick and 7TV emotes, and replays it in sync with the video
+- Records Kick and Twitch chat with native and 7TV emotes, and replays it in sync
+  with the video; no Kick or Twitch account needed
 - Shows who is live now and when each channel was last live
 - Can stop all recording at a chosen disk usage and resume once space is freed
 - Works on phones as well as on the desktop
@@ -49,7 +50,7 @@ only.
 ┌─────────────── container "streamrec" (port 8080, uid 999) ───────────────┐
 │ uvicorn chatrec.entry:app                                                 │
 │  ├─ streamerREC (upstream)  → yt-dlp/ffmpeg → /recordings/Kick/...        │
-│  └─ chatrec (this repo)     → Kick Pusher WS → /recordings/chatrec/...    │
+│  └─ chatrec (this repo)     → Kick + Twitch chat → /recordings/chatrec/...│
 │                               7TV API (emote sets, cached 24 h)           │
 └──────────────── named volume streamrec_recordings → /recordings ─────────┘
 ```
@@ -59,8 +60,9 @@ only.
 ## Requirements
 
 - A **Linux x86_64** Docker host (Docker Engine 24+ with Compose v2).
-- Outbound internet: `kick.com`, `ws-us2.pusher.com`, `7tv.io`, `cdn.7tv.app`,
-  `files.kick.com`, `github.com` (build only).
+- Outbound internet: `kick.com`, `ws-us2.pusher.com`, `files.kick.com`, `7tv.io`,
+  `cdn.7tv.app`; for Twitch also `twitch.tv`, `gql.twitch.tv`,
+  `irc-ws.chat.twitch.tv`, `static-cdn.jtvnw.net`, `ttvnw.net`; `github.com` (build only).
 - Disk space for recordings — a 1080p60 stream is roughly 3–6 GB per hour.
 
 ---
@@ -127,7 +129,7 @@ curl -s http://<docker-host>:8080/api/health
    browser (they are still downloadable). Changes apply after **Save settings**.
 4. That's it. When the channel goes live, streamerREC records the video. Chat
    is recorded **continuously, even while the channel is offline**, for every
-   monitored **Kick** channel in the Channels list — no extra configuration.
+   monitored **Kick** and **Twitch** channel in the Channels list — no extra configuration.
 5. Watch a recording: **Recordings** → **Play + chat**. The video plays from
    the local file, the chat panel reveals messages in sync with the video
    time. Click a chat message to jump the video to that moment.
@@ -169,7 +171,7 @@ Everything persistent lives under `/recordings` in the container:
 ├── state.json                         channels + settings (streamerREC)
 ├── Kick/<channel>/YYYY-MM-DD/<channel>_YYYY-MM-DD_HH-MM-SS.mp4   video recordings
 └── chatrec/
-    └── <channel>/
+    └── <channel>/                     Twitch channels: twitch.<channel>/
         ├── YYYY-MM-DD.jsonl           chat log, one message per line (UTC days)
         └── emotes.json                cached 7TV emote set (24 h)
 ```
@@ -207,7 +209,7 @@ Building your own image and changing the upstream version:
 | Document | Contents |
 |---|---|
 | [docs/configuration.md](docs/configuration.md) | All options, storage layouts, reverse proxy, security |
-| [docs/chat-and-emotes.md](docs/chat-and-emotes.md) | How chat recording works, log format, Kick / 7TV emote rendering |
+| [docs/chat-and-emotes.md](docs/chat-and-emotes.md) | How chat recording works, log format, Kick / Twitch / 7TV emote rendering |
 | [docs/api.md](docs/api.md) | HTTP endpoints (recorder + chatrec) |
 | [docs/development.md](docs/development.md) | Repo layout, building, local testing, release workflow |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Common problems and fixes |
@@ -220,7 +222,7 @@ platforms, copyright, and the privacy laws that apply to you. Recordings and cha
 logs contain other people's content and messages; get permission before you share
 or re-upload them.
 
-The project is not affiliated with or endorsed by Kick, 7TV or any other platform.
+The project is not affiliated with or endorsed by Kick, Twitch, 7TV or any other platform.
 
 ## License
 

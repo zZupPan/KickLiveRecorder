@@ -42,7 +42,7 @@
 </head>
 <body>
 <header>
-  <h1>#<span id="slugTitle"></span> chat</h1>
+  <h1>#<span id="slugTitle"></span></h1>
   <a id="watchBtn" href="#" style="font-size:13px;text-decoration:none"><button>▶ recordings</button></a>
   <label>date <select id="dateSel"></select></label>
   <label><input type="checkbox" id="auto" checked> auto-refresh</label>
@@ -54,8 +54,10 @@
 
 <script>
 const SLUG = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop());
-document.getElementById('slugTitle').textContent = SLUG;
-document.title = `Chat — ${SLUG}`;
+const TWITCH = SLUG.startsWith('twitch.');
+const TITLE = TWITCH ? SLUG.slice(7) + ' (Twitch)' : SLUG;
+document.getElementById('slugTitle').textContent = TITLE;
+document.title = `Chat — ${TITLE}`;
 document.getElementById('watchBtn').href = '/#recordings';
 // token ids are numeric for Kick-native emotes, ULIDs for 7TV-native ones
 const EMOTE_RE = /\[emote:([^\]:]+):([^\]]+)\]/g;
@@ -108,7 +110,25 @@ function renderContent(text) {
   return out + renderPlain(text.slice(last));
 }
 
-// kicked emote didn't load (deleted/restricted) -> back to :name: text
+// Twitch: native emotes come as [id, first, last] positions (in code points); in the
+// rest, 7TV names are whole words separated by spaces and are case-sensitive.
+function renderTwitch(text, native) {
+  const chars = Array.from(text);
+  const words = s => s.split(/(\s+)/).map(w => emotes[w]
+    ? `<img class="emote" src="${esc(emotes[w].url)}" alt="${esc(w)}" title="${esc(w)}" loading="lazy" onerror="emoteFail(this)">`
+    : esc(w)).join('');
+  let out = '', last = 0;
+  for (const [id, a, b] of native || []) {
+    if (a < last || b >= chars.length) continue;
+    const name = chars.slice(a, b + 1).join('');
+    out += words(chars.slice(last, a).join('')) +
+      `<img class="emote" src="https://static-cdn.jtvnw.net/emoticons/v2/${encodeURIComponent(id)}/default/dark/2.0" alt="${esc(name)}" title="${esc(name)}" loading="lazy" onerror="emoteFail(this)">`;
+    last = b + 1;
+  }
+  return out + words(chars.slice(last).join(''));
+}
+
+// emote image didn't load (deleted/restricted) -> back to :name: text
 function emoteFail(img) {
   const s = document.createElement('span');
   s.className = 'ENAME';
@@ -125,7 +145,7 @@ function renderMsg(m) {
   const color = c ? (c.startsWith('#') ? c : '#' + c) : '#9ad1ff';
   return `<div class="msg"><span class="t">${time}</span>${badges}` +
          `<span class="u" style="color:${esc(color)}">${esc(m.user)}</span>` +
-         `${renderContent(m.content || '')}</div>`;
+         `${TWITCH ? renderTwitch(m.content || '', m.emotes) : renderContent(m.content || '')}</div>`;
 }
 
 async function loadDates() {
@@ -167,7 +187,7 @@ async function load(append) {
 async function boot() {
   try {
     const e = await getJson(`/chatrec/emotes/${encodeURIComponent(SLUG)}`);
-    emotes = e.emotes || {};
+    emotes = Object.assign(Object.create(null), e.emotes);
     emoteCount = Object.keys(emotes).length;
   } catch (err) { /* render emotes as :name: */ }
   await loadDates();
