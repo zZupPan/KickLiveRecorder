@@ -33,6 +33,7 @@ from .categories import CategoryTracker
 from .disk import DiskGuard
 from .live import LiveTracker
 from .seventv import SevenTV
+from .thumbs import Thumbnails
 
 log = logging.getLogger("chatrec")
 
@@ -190,6 +191,7 @@ PLATFORMS = {"kick": kick, "twitch": twitch}
 managers = {"kick": kick.KickChatManager(_handle_kick),
             "twitch": twitch.TwitchChatManager(_handle_twitch)}
 guard = DiskGuard(main)
+thumbs = Thumbnails(main)
 
 
 # ── channel watching (in-process — no state file involved) ───────────────────
@@ -420,6 +422,13 @@ async def _rec_file(rec_id: str, request: Request) -> Response:
                              headers={**base, "Content-Length": str(size)})
 
 
+async def _thumb(rec_id: str) -> Response:
+    p = thumbs.path(rec_id)
+    if not p:
+        raise HTTPException(404, "no picture")
+    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
 async def _disk_limit() -> dict:
     return guard.status()
 
@@ -434,7 +443,8 @@ def mount(app) -> None:
     file_route = APIRoute("/api/files/{rec_id}", _rec_file,
                           methods=["GET"], include_in_schema=False)
     disk_route = APIRoute("/api/disk-limit", _disk_limit, methods=["GET"], include_in_schema=False)
-    app.router.routes[0:0] = [file_route, disk_route] + list(router.routes)
+    thumb_route = APIRoute("/api/thumb/{rec_id}", _thumb, methods=["GET"], include_in_schema=False)
+    app.router.routes[0:0] = [file_route, disk_route, thumb_route] + list(router.routes)
     main._start_blocked = guard.blocked
     orig = app.router.lifespan_context
 
@@ -446,7 +456,8 @@ def mount(app) -> None:
             tasks = [asyncio.create_task(guard.loop()),
                      asyncio.create_task(watch_loop()),
                      asyncio.create_task(LiveTracker(main, _slug_of).loop()),
-                     asyncio.create_task(CategoryTracker(main, _slug_of).loop())]
+                     asyncio.create_task(CategoryTracker(main, _slug_of).loop()),
+                     asyncio.create_task(thumbs.loop())]
             try:
                 yield
             finally:

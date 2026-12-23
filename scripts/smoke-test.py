@@ -145,7 +145,10 @@ def check_recordings():
         if all(r["status"] not in ("recording", "starting") for r in recs):
             break
         time.sleep(3)
-    time.sleep(10)  # remux
+    for _ in range(20):  # remux, then the pictures
+        time.sleep(5)
+        if all(api.status(f"/api/thumb/{r['id']}") == 200 for r in api("/api/recordings")):
+            break
     done = {}
     for site in urls:
         good, why = [], [] if urls[site] else ["no live channel found"]
@@ -285,6 +288,16 @@ def check_ui(done):
             if b.js("document.documentElement.scrollWidth") > 412:
                 wide.append(view)
         check("ui phone width", not wide, wide or "no sideways scrolling")
+        b.cdp("Emulation.clearDeviceMetricsOverride")
+        b.open("/#recordings")
+        b.js("document.querySelectorAll('img.vid').forEach(i=>i.loading='eager')")
+        n = "document.querySelectorAll('.rec-card').length"
+        loaded = "[...document.querySelectorAll('img.vid')].filter(i=>i.naturalWidth>0).length"
+        check("ui recording pictures", b.wait(f"{n}>0&&{loaded}==={n}"), f"{b.js(loaded)} of {b.js(n)} recordings")
+        b.cdp("Emulation.setDeviceMetricsOverride", width=412, height=891, deviceScaleFactor=2, mobile=True)
+        time.sleep(1)
+        tallest = b.js("Math.max(...[...document.querySelectorAll('.rec-card')].map(c=>c.offsetHeight))")
+        check("ui phone recording cards", tallest < 300, f"tallest {tallest} px")
         b.cdp("Emulation.clearDeviceMetricsOverride")
         for site, label in (("Kick", "Play + chat"), ("Twitch", "Play + chat"), ("YouTube", "Play")):
             if site not in done:
