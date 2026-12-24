@@ -29,10 +29,22 @@ DOCKER = shlex.split(os.environ.get("DOCKER", "docker"))
 PORT = int(os.environ.get("SMOKE_PORT", "18098"))
 BASE = f"http://127.0.0.1:{PORT}"
 NAME = "krl-smoke"
+NET = "krl-smoke-net"   # network of the tested container, and the container that guards it
+GUARD_IMAGE = "krl-smoke-guard"
+# The tested image may contain code nobody has read yet: let it reach the internet, but
+# neither this host nor the local network. Replies to our own requests are allowed.
+GUARD_DOCKERFILE = "FROM alpine:3\nRUN apk add --no-cache iptables\n"
+GUARD_RULES = ("iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT && "
+               "iptables -A OUTPUT -o lo -j ACCEPT && "
+               "for n in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; "
+               "do iptables -A OUTPUT -d $n -j REJECT || exit 1; done && echo guarded && exec sleep infinity")
 USER, PASSWORD = "smoketest", "Smoke-test-1234"
 RECORD_SECONDS = 110
 TWITCH_CLIENT_ID = "kimne78kx3ncx6brgo4mv6wki5h1ko"  # public id of the Twitch website
 YOUTUBE = "https://www.youtube.com/@LofiGirl/live"   # streams around the clock
+
+# Harmless options stay in use, the others must not get through in any spelling.
+EXTRA_ARGS = "--limit-rate 50M --netrc-c 'touch /tmp/smoke-ran' -o/tmp/x --no-mtime"
 
 results: dict[str, dict] = {}
 
@@ -75,9 +87,32 @@ class Api:
 api = Api()
 
 
+def guard():
+    """Prepare the closed-off network that `start` puts the containers into."""
+    p = subprocess.run([*DOCKER, "build", "-q", "-t", GUARD_IMAGE, "-"], input=GUARD_DOCKERFILE,
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode:
+        raise RuntimeError("network guard: " + p.stderr[-400:])
+    docker("network", "create", NET)
+    docker("run", "-d", "--name", NET, "--network", NET, "--cap-drop", "ALL", "--cap-add", "NET_ADMIN",
+           "--cap-add", "NET_RAW", "-p", f"127.0.0.1:{PORT}:8080", GUARD_IMAGE, "sh", "-c", GUARD_RULES)
+    for _ in range(20):
+        if "guarded" in docker("logs", NET):
+            return
+        time.sleep(0.5)
+    raise RuntimeError("network guard did not start: " + docker("logs", NET)[-400:])
+
+
+def cleanup():
+    docker("rm", "-f", NAME, NET, ok=False)
+    docker("volume", "rm", "-f", NAME, ok=False)
+    docker("network", "rm", NET, ok=False)
+
+
 def start(image):
     docker("rm", "-f", NAME, ok=False)
-    docker("run", "-d", "--name", NAME, "-p", f"127.0.0.1:{PORT}:8080", "-v", f"{NAME}:/recordings", image)
+    docker("run", "-d", "--name", NAME, "--network", f"container:{NET}", "--memory", "3g", "--pids-limit", "1000",
+           "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-v", f"{NAME}:/recordings", image)
     for _ in range(60):
         try:
             return api("/api/health")
@@ -131,10 +166,14 @@ def check_recordings():
             "Twitch": [f"https://www.twitch.tv/{c}" for c, _ in twitch], "YouTube": [YOUTUBE]}
     for u in sum(urls.values(), []):
         try:
-            api("/api/channels", "POST", {"url": u, "quality": "480p", "monitoring": True, "record_now": True})
+            api("/api/channels", "POST", {"url": u, "quality": "480p", "monitoring": True, "record_now": True,
+                                          "extra_args": EXTRA_ARGS})
         except Exception as e:
             print("add", u, e)
     time.sleep(RECORD_SECONDS)
+    ps = docker("exec", NAME, "sh", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' '; ls /tmp")
+    check("extra arguments", "--limit-rate 50M --no-mtime" in ps and "netrc" not in ps and "smoke-ran" not in ps,
+          "harmless ones used, dangerous ones removed" if "--limit-rate" in ps else "not used")
     # Pause monitoring first, otherwise the monitor starts a new recording right away.
     chans = api("/api/channels")
     for c in chans:
@@ -201,7 +240,7 @@ class Browser:
         if not exe:
             raise RuntimeError("no Chrome or Chromium found, set CHROME=/path/to/chrome")
         self.dir = tempfile.mkdtemp(prefix="krl-smoke-")
-        self.proc = subprocess.Popen([exe, "--headless=new", "--no-sandbox", "--disable-gpu", "--mute-audio",
+        self.proc = subprocess.Popen([exe, "--headless=new", *(["--no-sandbox"] if os.geteuid() == 0 else []), "--disable-gpu", "--mute-audio",
                                       "--autoplay-policy=no-user-gesture-required", "--remote-debugging-port=0",
                                       f"--user-data-dir={self.dir}", "about:blank"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -327,8 +366,8 @@ def check_ui(done):
 
 
 def run(image, old):
-    docker("rm", "-f", NAME, ok=False)
-    docker("volume", "rm", "-f", NAME, ok=False)
+    cleanup()
+    guard()
     start(old or image)
     api("/api/account", "POST", {"username": USER, "password": PASSWORD, "confirm_password": PASSWORD})
     api("/api/settings", "PATCH", {"max_disk_percent": 99})
@@ -339,6 +378,9 @@ def run(image, old):
     check("start", start(image), "healthy")
     codes = [api.status(p) for p in ("/api/channels", "/api/recordings", "/api/settings", "/chatrec/status")]
     check("login required", set(codes) == {401}, codes)
+    docker("exec", NAME, "sh", "-c", "mkdir -p ~/.cache && echo x > ~/.cache/smoke.json")
+    codes = [api.status(p) for p in ("/", "/index.html", "/.cache/smoke.json", "/main.py", "/chatrec/app.py")]
+    check("only the web page is public", codes == [200, 200, 404, 404, 404], codes)
     api("/api/account/login", "POST", {"username": USER, "password": PASSWORD})
     kept = [c["url"] for c in api("/api/channels")]
     limit = api("/api/settings").get("max_disk_percent")
@@ -364,8 +406,7 @@ def main():
     except Exception as e:
         check("test run", False, f"{type(e).__name__}: {e}")
     finally:
-        docker("rm", "-f", NAME, ok=False)
-        docker("volume", "rm", "-f", NAME, ok=False)
+        cleanup()
     if a.json:
         Path(a.json).write_text(json.dumps(results, indent=1, ensure_ascii=False))
     failed = [k for k, v in results.items() if not v["ok"]]

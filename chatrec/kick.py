@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 
 import websockets
@@ -51,6 +52,8 @@ async def resolve_channel(slug: str) -> KickChannel:
             raise ValueError(f"no Kick channel '{slug}'")
         r.raise_for_status()
         d = r.json()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", str(d["slug"])):   # becomes a folder name
+        raise ValueError(f"unexpected Kick slug: {d['slug']!r}")
     return KickChannel(
         slug=d["slug"],
         chatroom_id=int(d["chatroom"]["id"]),

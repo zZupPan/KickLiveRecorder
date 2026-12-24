@@ -39,7 +39,7 @@ RUN set -e; for p in /tmp/patches/*.py; do python "$p"; done; rm -rf /tmp/patche
 # websockets: used by the integrated chat recorder (chatrec/).
 # requirements.txt lists these and upstream's libraries with exact versions.
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt && pip check
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.txt && pip check
 
 # Integrated chat recorder (runs in the same process as streamerREC;
 # entrypoint is chatrec.entry, which mounts it onto streamerREC's app).
@@ -62,4 +62,4 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 HEALTHCHECK --interval=60s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -sf http://localhost:8080/api/health || exit 1
 
-CMD ["uvicorn", "chatrec.entry:app", "--host", "0.0.0.0", "--port", "8080", "--limit-concurrency", "20", "--timeout-keep-alive", "10"]
+CMD ["uvicorn", "chatrec.entry:app", "--host", "0.0.0.0", "--port", "8080", "--limit-concurrency", "200", "--timeout-keep-alive", "10"]

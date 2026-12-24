@@ -301,7 +301,7 @@ async function playerMode() {
     const badges = (m.badges || []).filter(b => b.image)
       .map(b => `<img class="badge" src="${esc(b.image)}" alt="${esc(b.name)}" title="${esc(b.name)}" loading="lazy">`).join('');
     const time = m.t ? new Date(m.t).toLocaleTimeString() : '';
-    const c = m.color || '';
+    const c = /^#?[0-9a-f]{3,8}$/i.test(m.color || '') ? m.color : '';
     const color = c ? (c.startsWith('#') ? c : '#' + c) : '#9ad1ff';
     const seek = m.ts != null ? ` data-ts="${m.ts}"` : '';
     return `<div class="msg"${seek}><span class="t">${time}</span>${badges}` +

@@ -5,7 +5,8 @@
     ./scripts/auto-update.py check     only list the available updates
     ./scripts/auto-update.py prepare   write all updates into the working tree
     ./scripts/auto-update.py test      build and test the working tree
-    ./scripts/auto-update.py publish   release exactly what `test` or `run` approved
+    ./scripts/auto-update.py publish [COMMIT]   release exactly what `test` or `run` approved;
+                                       a new streamerREC only with its reviewed commit
     ./scripts/auto-update.py hold      skip the newest streamerREC until there is a newer one
 
 Followed: streamerREC releases, the Python base image, Debian packages (ffmpeg) and all
@@ -14,12 +15,13 @@ release can be rebuilt and its commit shows what changed.
 
 - A new streamerREC, yt-dlp, curl_cffi or websockets is released at once, everything
   else is collected for a week, because each release means a restart of the recorder.
-- Libraries other than yt-dlp must have been public for 3 days.
+- Libraries must have been public for 3 days, yt-dlp for 1 day. For an urgent yt-dlp fix:
+  UPDATE_YTDLP_NOW=1. Nothing from a package runs outside a container (no source builds).
 - A build is released only if scripts/smoke-test.py finds nothing that works in the
   published image but not in the new one. If all updates together fail, smaller sets
   are tried, so that a broken library does not hold back a yt-dlp fix.
 - A new streamerREC is built and tested, but waits for a review of its changes and
-  `publish`: tests cannot tell whether foreign code is trustworthy.
+  `publish COMMIT`: tests cannot tell whether foreign code is trustworthy.
 
 `run` resets the working tree to origin/main: use a clone of its own. It ends with the
 line {"wakeAgent": false} when there is nothing to report.
@@ -47,7 +49,9 @@ CANDIDATE = f"{IMAGE}:candidate"
 UPSTREAM = "co-te/streamerREC"
 OWN_LIBS = ["yt-dlp", "curl_cffi", "websockets"]  # what chatrec/ and Kick need on top of streamerREC
 URGENT = {"streamerREC", "yt-dlp", "curl-cffi", "websockets"}
-MIN_AGE_DAYS, ROUTINE_DAYS, REMIND_DAYS = 3, 7, 7
+MIN_AGE_DAYS, YTDLP_AGE_DAYS, ROUTINE_DAYS, REMIND_DAYS = 3, 1, 7, 7
+# Never excused by the published image failing too: without them the build is untested.
+REQUIRED = {"test run", "start", "login required", "data kept", "ui"}
 MIN_FREE = 6 * 1024**3
 
 DOCKERFILE, LOCK = REPO / "Dockerfile", REPO / "requirements.txt"
@@ -121,14 +125,17 @@ def compile_lock(ref, only=()):
     reqs = fetch(f"https://raw.githubusercontent.com/{UPSTREAM}/{ref}/requirements.txt")
     names = [m[1] for x in reqs.splitlines() if (m := re.match(r"\s*([\w.-]+(?:\[[\w,.-]+\])?)", x))]
     now = dt.datetime.now(dt.timezone.utc)
+    ytdlp = now - dt.timedelta(days=0 if os.environ.get("UPDATE_YTDLP_NOW") else YTDLP_AGE_DAYS)
+    pinned = pins(LOCK.read_text()).get("yt-dlp") if LOCK.exists() else None
+    own = [f"yt-dlp>={pinned}" if pinned and x == "yt-dlp" else x for x in OWN_LIBS]   # never go back
     work = STATE / "requirements.txt"
     work.write_text(LOCK.read_text() if LOCK.exists() else "")
-    sh("uv", "pip", "compile", "-", "-o", work, "--quiet", "--python-platform", "linux", "--python-version", "3.12",
+    sh("uv", "pip", "compile", "-", "-o", work, "--quiet", "--no-build", "--python-platform", "linux", "--python-version", "3.12",
        "--generate-hashes", "--no-annotate", "--custom-compile-command", "scripts/auto-update.py prepare",
        "--exclude-newer", (now - dt.timedelta(days=MIN_AGE_DAYS)).strftime("%Y-%m-%dT00:00:00Z"),
-       "--exclude-newer-package", f"yt-dlp={now.strftime('%Y-%m-%dT%H:%M:%SZ')}",
+       "--exclude-newer-package", f"yt-dlp={ytdlp.strftime('%Y-%m-%dT%H:%M:%SZ')}",
        *([x for p in only for x in ("--upgrade-package", p)] or ["--upgrade"]),
-       input="\n".join(names + OWN_LIBS) + "\n")
+       input="\n".join(names + own) + "\n")
     return work.read_text()
 
 
@@ -203,12 +210,12 @@ def build_and_test(baseline):
         # image, and believe a new failure only when it happens twice.
         if "failed" not in baseline:
             baseline["failed"] = smoke(f"{IMAGE}:latest")
-        if failed.keys() - baseline["failed"].keys():
+        if failed.keys() - baseline["failed"].keys() or REQUIRED & failed.keys():
             again = smoke(CANDIDATE)
             failed = {k: v for k, v in again.items() if k in failed}
-        new = {k: v for k, v in failed.items() if k not in baseline["failed"]}
+        new = {k: v for k, v in failed.items() if k not in baseline["failed"] or k in REQUIRED}
         if new:
-            return "Broken by the update:\n" + "\n".join(f"- {k}: {v}" for k, v in new.items())
+            return "Broken by the update, or not testable:\n" + "\n".join(f"- {k}: {v}" for k, v in new.items())
         if {"record Kick", "record Twitch"} <= failed.keys():
             return "Neither Kick nor Twitch could be recorded, also not with the published image."
     return ""
@@ -219,10 +226,14 @@ def tree():
     return git("write-tree")
 
 
-def approve(state, message, review):
+def approve(state, message):
+    """Remember what was tested. `review` is the new streamerREC commit someone has to read first."""
+    ref = one(RE_REF, DOCKERFILE.read_text())
+    review = ref if ref != one(RE_REF, git("show", "HEAD:Dockerfile")) else ""
     state["approved"] = {"tree": tree(), "parent": git("rev-parse", "HEAD"), "message": message,
                          "image": docker("image", "inspect", CANDIDATE, "--format", "{{.Id}}"), "review": review}
     save(state)
+    return review
 
 
 # -- releasing ------------------------------------------------------------------------
@@ -243,10 +254,13 @@ def finish(state):
     save(state)
 
 
-def publish(state):
+def publish(state, reviewed=""):
     a = state.get("approved")
     if not a:
         raise RuntimeError("nothing approved: run `test` first")
+    if a["review"] and reviewed != a["review"]:
+        raise RuntimeError(f"this build has a new streamerREC, commit {a['review']}. Read its changes, "
+                           f"then run `publish {a['review']}`")
     git("fetch", "-q", "origin", "main")
     if a["parent"] != git("rev-parse", "origin/main") or a["parent"] != git("rev-parse", "HEAD"):
         raise RuntimeError("main has changed since the test: start again with `run`")
@@ -278,8 +292,8 @@ def message(changes):
     return title + "\n\n" + "\n".join(f"- {k}: {v}" for k, v in changes.items())
 
 
-def upstream_diff(old_ref, new_ref, tag):
-    out = STATE / f"streamerREC-{re.sub(r'[^0-9A-Za-z.-]', '_', tag)}.diff"
+def upstream_diff(old_ref, new_ref):
+    out = STATE / f"streamerREC-{new_ref}.diff"
     out.write_text(fetch(f"https://github.com/{UPSTREAM}/compare/{old_ref}...{new_ref}.diff"))
     return out
 
@@ -327,11 +341,9 @@ def run(state):
         done = {k: v for k, v in changes.items()
                 if (cand["ref"] != old_ref if k == "streamerREC" else old.get(k) != new.get(k)
                     if k in old or k in new else cand["apt"])}
-        review = cand["ref"] != old_ref
-        approve(state, message(done), review)
-        if review:
+        if review := approve(state, message(done)):
             print(f"REVIEW NEEDED: streamerREC {changes['streamerREC']} is built and all tests passed. Not released yet.\n"
-                  f"Diff: {upstream_diff(old_ref, cand['ref'], cand['tag'])}\n\n{message(done)}")
+                  f"Diff: {upstream_diff(old_ref, review)}\nAfter reading it: publish {review}\n\n{message(done)}")
         else:
             print(publish(state))
         break
@@ -356,7 +368,7 @@ def run(state):
 
 
 def main():
-    cmd = sys.argv[1] if len(sys.argv) == 2 else ""
+    cmd = sys.argv[1] if len(sys.argv) == 2 or sys.argv[1:2] == ["publish"] and len(sys.argv) == 3 else ""
     if cmd not in ("run", "check", "prepare", "test", "publish", "hold"):
         sys.exit(__doc__)
     STATE.mkdir(parents=True, exist_ok=True)
@@ -392,7 +404,7 @@ def main():
         print("\n".join(f"{k}: {v}" for k, v in find()[1].items()) or "up to date")
     elif cmd == "prepare":
         reset()
-        up, changes = find()
+        up, changes = find(state.get("held", ""))
         apply(up)
         state["prepared"] = message(changes) if changes else ""
         save(state)
@@ -406,15 +418,17 @@ def main():
             print("Fails with the published image too:", json.dumps(baseline["failed"], indent=1))
         if why:
             sys.exit(why)
-        approve(state, state.get("prepared") or "Update", False)
-        print("All tests passed. `publish` releases this build.")
+        review = approve(state, state.get("prepared") or "Update")
+        if review:
+            print(f"Diff: {upstream_diff(one(RE_REF, git('show', 'HEAD:Dockerfile')), review)}")
+        print(f"All tests passed. `{f'publish {review}'.strip()}` releases this build.")
     elif cmd == "hold":
         state.pop("approved", None)
         state["held"] = json.loads(fetch(f"https://api.github.com/repos/{UPSTREAM}/releases/latest"))["tag_name"]
         save(state)
         print(f"streamerREC {state['held']} is skipped until a newer release.")
     else:
-        print(publish(state))
+        print(publish(state, *sys.argv[2:]))
 
 
 if __name__ == "__main__":

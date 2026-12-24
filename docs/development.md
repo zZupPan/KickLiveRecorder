@@ -16,6 +16,7 @@ chatrec/                  Kick + Twitch chat recorder, runs inside the streamerR
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit
   playable.py             converts finished recordings into MP4 that browsers play
+  ytargs.py               removes dangerous options from the extra yt-dlp arguments
   thumbs.py               makes a picture of every finished recording
   fix_audio.py            CLI: repairs old recordings with audio 1 s late
   pages/                  HTML pages
@@ -34,6 +35,7 @@ patches/                  build-time changes to upstream, applied in this order
   09-kick-audio.py        removes upstream's 1 s audio delay for Kick
   10-thumbnails.py        picture from the video on recording cards
   11-remux.py             replaces upstream's conversion, which gave up after 5 minutes
+  12-extra-args.py        checks the extra yt-dlp arguments with chatrec/ytargs.py
 requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry
@@ -89,12 +91,13 @@ with the published image, commits the new versions and publishes the image as
 `<commit>` and `latest`.
 
 - streamerREC, yt-dlp, curl_cffi and websockets are released at once, the rest at most
-  once a week. Libraries other than yt-dlp must have been public for 3 days.
+  once a week. Libraries must have been public for 3 days, yt-dlp for 1 day
+  (`UPDATE_YTDLP_NOW=1` skips that for an urgent fix).
 - If all updates together fail, smaller sets are tried, so that yt-dlp stays current.
 - A new streamerREC version is only prepared. Read its diff, then release it with
-  `scripts/auto-update.py publish`.
+  `scripts/auto-update.py publish COMMIT`, with the commit from the notice.
 - When a patch no longer fits: `auto-update.py prepare`, fix `patches/` or `chatrec/`,
-  `auto-update.py test`, `auto-update.py publish`.
+  `auto-update.py test`, then the `publish` command it prints.
 
 It resets its working tree, so give it a separate clone. Every release can be undone by
 deploying an older image tag.

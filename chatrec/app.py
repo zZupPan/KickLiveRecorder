@@ -19,12 +19,15 @@ import mimetypes
 import os
 import re
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.routing import APIRoute
+from fastapi.staticfiles import StaticFiles
 
 import main  # streamerREC app module — same process: shares channels + RECORDINGS_DIR
 
@@ -67,8 +70,11 @@ def _check_slug(slug: str) -> str:
     return slug
 
 
+_DAY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
 def _check_day(day: str) -> str:
-    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day):
+    if not _DAY_RE.fullmatch(day):
         raise HTTPException(400, "invalid date, expected YYYY-MM-DD")
     return day
 
@@ -100,7 +106,9 @@ class Store:
         try:
             while True:
                 msg = await q.get()
-                day = (msg.get("t") or "")[:10] or dt.datetime.now(dt.UTC).date().isoformat()
+                day = str(msg.get("t") or "")[:10]
+                if not _DAY_RE.fullmatch(day):   # becomes a file name
+                    day = dt.datetime.now(dt.UTC).date().isoformat()
                 fh, cur_day = self._handles.get(slug, (None, None))
                 if fh is None or cur_day != day:
                     if fh is not None:
@@ -126,21 +134,20 @@ class Store:
         f = self.log_path(slug, day)
         if not f.exists():
             return []
-        # not splitlines(): it also splits on U+2028 etc., which JSON leaves raw
-        lines = f.read_text(encoding="utf-8").rstrip("\n").split("\n")
+        with open(f, encoding="utf-8") as fh:
+            lines = deque(fh, maxlen=limit)
         out = []
-        for ln in lines[-limit:]:
+        for ln in lines:
             try:
                 out.append(json.loads(ln))
             except ValueError:
                 pass
         return out
 
-    def read_range(self, slug: str, start: float, end: float) -> list:
-        """All messages with start <= time <= end (unix seconds), across days."""
+    def read_range(self, slug: str, start: float, end: float):
+        """Yield all messages with start <= time <= end (unix seconds), across days."""
         first, last = (dt.datetime.fromtimestamp(x, dt.UTC).date().isoformat()
                        for x in (start, end))
-        out = []
         for day in reversed(self.days_available(slug)):
             if not first <= day <= last:
                 continue
@@ -152,8 +159,7 @@ class Store:
                     except (ValueError, KeyError, TypeError):
                         continue
                     if start <= ts <= end:
-                        out.append(msg)
-        return out
+                        yield msg
 
     def days_available(self, slug: str) -> list[str]:
         d = self.base / slug
@@ -280,9 +286,9 @@ async def status() -> dict:
 
 
 @router.get("/messages/{slug}", dependencies=AUTH)
-async def messages(slug: str,
+def messages(slug: str,
                    date: str = Query("", description="YYYY-MM-DD, default today"),
-                   limit: int = Query(500, le=2000)) -> dict:
+                   limit: int = Query(500, ge=1, le=2000)) -> dict:
     _check_slug(slug)
     day = _check_day(date) if date else dt.datetime.now(dt.UTC).date().isoformat()
     msgs = store.read_messages(slug, day, limit=limit)
@@ -298,11 +304,21 @@ def replay(slug: str,
            end: float = Query(_MAX_TS, ge=0, le=_MAX_TS, description="unix seconds")) -> Response:
     """Complete chat of a time window (no message limit), for the offline player.
 
-    Plain `def`: reading a long log runs in the threadpool, off the event loop.
+    Sent while it is read, so that even a whole chat history needs little memory.
     """
-    msgs = store.read_range(_check_slug(slug), start, end)
-    return Response(json.dumps({"slug": slug, "count": len(msgs), "messages": msgs}),
-                    media_type="application/json")
+    _check_slug(slug)
+
+    def body():
+        count, part = 0, [f'{{"slug": {json.dumps(slug)}, "messages": [']
+        for msg in store.read_range(slug, start, end):
+            part.append((", " if count else "") + json.dumps(msg))
+            count += 1
+            if len(part) >= 500:
+                yield "".join(part)
+                part = []
+        yield "".join(part) + f'], "count": {count}}}'
+
+    return StreamingResponse(body(), media_type="application/json")
 
 
 @router.get("/emotes/{slug}", dependencies=AUTH)
@@ -388,7 +404,7 @@ async def _rec_file(rec_id: str, request: Request) -> Response:
     base = {
         "Accept-Ranges": "bytes",
         "Content-Type": ctype,
-        "Content-Disposition": f'inline; filename="{fp.name}"',
+        "Content-Disposition": f"inline; filename*=UTF-8''{quote(fp.name)}",   # headers are Latin-1 only
     }
 
     def stream(start: int, length: int):
@@ -441,6 +457,20 @@ async def _disk_limit() -> dict:
     return guard.status()
 
 
+class WebRoot(StaticFiles):
+    """Only the web page itself. Upstream serves its whole program folder, which is also
+    the home of the service user, where yt-dlp may cache logins of other sites."""
+
+    def lookup_path(self, path: str):
+        return super().lookup_path(path) if os.path.normpath(path) in (".", "index.html") else ("", None)
+
+
+def _restrict_static(app) -> None:
+    root = next(r for r in app.router.routes if getattr(r, "name", "") == "static")
+    if Path(root.app.directory).resolve() == Path(main.__file__).resolve().parent:
+        root.app = WebRoot(directory=root.app.directory, html=True)
+
+
 def mount(app) -> None:
     """Attach the chat recorder to a streamerREC FastAPI app (same process).
 
@@ -454,6 +484,7 @@ def mount(app) -> None:
     thumb_route = APIRoute("/api/thumb/{rec_id}", _thumb, methods=["GET"], include_in_schema=False)
     playable_route = APIRoute("/api/playable/{rec_id}", _playable, methods=["GET"], include_in_schema=False)
     app.router.routes[0:0] = [file_route, disk_route, thumb_route, playable_route] + list(router.routes)
+    _restrict_static(app)
     main._start_blocked = guard.blocked
     orig = app.router.lifespan_context
 
@@ -461,6 +492,9 @@ def mount(app) -> None:
     async def lifespan(app_):
         async with orig(app_):
             await asyncio.to_thread(finalizer.recover)
+            if not main.ACCOUNT_FILE.exists():
+                log.warning("There is no account yet: anyone who can reach this port controls the recorder. "
+                            "Create an account in the web UI.")
             for manager in managers.values():
                 manager.start()
             tasks = [asyncio.create_task(guard.loop()),

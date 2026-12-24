@@ -62,6 +62,9 @@ docker compose up -d
   Recorded video (`/api/files/*`, `/api/download/*`) is protected.
   Chat logs, status and emote lists under `/chatrec/*` need the same session;
   only the empty HTML pages load without it.
+- **Extra yt-dlp arguments:** options that run commands, load code or choose files
+  (`--exec`, `--netrc-cmd`, `--use-postprocessor`, `--output`, …) are ignored and
+  mentioned in the log; the recording runs with the others.
 - Forgot the password? Stop the container and delete
   `/recordings/account.json` — the app returns to guest mode.
 
@@ -84,8 +87,23 @@ location / {
     proxy_set_header Host $host;
     proxy_buffering off;
     client_max_body_size 50m;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 }
 ```
+
+Ten wrong passwords a minute from one address block further logins for a while. Behind a
+proxy all visitors share the proxy's address, so one of them could lock you out. To count
+them separately, name the address the proxy's requests come from in the container's
+environment. For a proxy on the Docker host that is the gateway of the container's network
+(`docker inspect streamrec -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'`):
+
+```yaml
+environment:
+  - FORWARDED_ALLOW_IPS=172.18.0.1
+```
+
+Do this only if port 8080 is published on `127.0.0.1`, and never use `*`: others could then
+fake their address. If you are locked out, log in directly on port 8080.
 
 ## Disk limit
 
