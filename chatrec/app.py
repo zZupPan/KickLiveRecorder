@@ -456,7 +456,7 @@ def mount(app) -> None:
             tasks = [asyncio.create_task(guard.loop()),
                      asyncio.create_task(watch_loop()),
                      asyncio.create_task(LiveTracker(main, _slug_of).loop()),
-                     asyncio.create_task(CategoryTracker(main, _slug_of).loop()),
+                     asyncio.create_task(CategoryTracker(main, _chat_slug).loop()),
                      asyncio.create_task(thumbs.loop())]
             try:
                 yield

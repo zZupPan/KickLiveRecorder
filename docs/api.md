@@ -33,7 +33,7 @@ data) load without a session.
 | GET/POST | `/api/channels` | List / add channels (this repo adds `last_live`, and `live_since` while live; unix time) |
 | PATCH/DELETE | `/api/channels/<id>` | Edit / remove channel |
 | POST | `/api/channels/<id>/record` · `/stop` | Start / stop a recording |
-| GET | `/api/recordings` | All recordings (`id`, `channel_id`, `created_at`, `started_at`, `ended_at`, `bytes`, …; this repo adds `categories`: `[{t, name}]` for Kick) |
+| GET | `/api/recordings` | All recordings (`id`, `channel_id`, `created_at`, `started_at`, `ended_at`, `bytes`, …; this repo adds `categories`: `[{t, name}]` for Kick and Twitch) |
 | DELETE | `/api/recordings/<id>` | Stop (if running) and delete a recording |
 | GET | `/api/download/<id>` | Download a recording |
 | GET/PATCH | `/api/settings` | Read / change settings |

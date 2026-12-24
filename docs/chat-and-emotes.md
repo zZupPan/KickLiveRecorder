@@ -120,13 +120,13 @@ button is added to upstream's `index.html` at build time by
 `patches/01-play-button.py` (upstream HTML is re-downloaded on every
 build, so it cannot be edited in this repo).
 
-## Category marks (Kick)
+## Category marks (Kick and Twitch)
 
-While a Kick channel is being recorded, `chatrec/categories.py` asks Kick for the
+While a Kick or Twitch channel is being recorded, `chatrec/categories.py` asks for the
 stream's category every 15 s and adds each change to the recording (`categories` in
 `/api/recordings`, kept in `state.json`). The player shows them under the video: a bar
 with one colored section per category and a button with time and name for each.
 
-- Kick does not publish when past changes happened, so recordings made before this
-  feature have no marks.
+- Only the current category is asked for, so recordings made before this feature have
+  no marks.
 - A mark can be up to about 15 s off, and a category set for less than 15 s can be missed.

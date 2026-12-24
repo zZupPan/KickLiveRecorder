@@ -169,8 +169,9 @@ def check_recordings():
         check(f"record {site}", good, "; ".join(why) or "no recording was made")
         if good:
             done[site] = good[0]["id"]
-    marks = [[c["name"] for c in r.get("categories") or []] for r in api("/api/recordings") if r.get("platform") == "Kick"]
-    check("categories Kick", any(marks), f"per recording: {marks}")
+    for site in ("Kick", "Twitch"):
+        marks = [[c["name"] for c in r.get("categories") or []] for r in api("/api/recordings") if r.get("platform") == site]
+        check(f"categories {site}", any(marks), f"per recording: {marks}")
     for site, names in (("Kick", kick), ("Twitch", [(f"twitch.{t}", own) for t, own in twitch])):
         counts, emotes = [], []
         for n, own in names:

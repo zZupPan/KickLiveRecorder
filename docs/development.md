@@ -12,7 +12,7 @@ chatrec/                  Kick + Twitch chat recorder, runs inside the streamerR
   kick.py                 Kick channel resolver + Pusher WebSocket client
   twitch.py               Twitch channel resolver + IRC WebSocket client
   seventv.py              7TV emote set client + cache
-  categories.py           notes category changes of Kick streams being recorded
+  categories.py           notes category changes of Kick and Twitch streams being recorded
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit
   thumbs.py               makes a picture of every finished recording
