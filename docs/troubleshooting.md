@@ -18,7 +18,8 @@ curl -s http://<host>:8080/chatrec/status
 | Chat log empty although the stream recorded | The channel was added to streamerREC **after** the stream started — chat is only captured from subscription onwards. Check `last_error` in `/chatrec/status`. |
 | 7TV emotes show as plain words | Hard-refresh the page (old cached JS). Check `/chatrec/emotes/<channel>` — `count` should be > 45 for channels with a 7TV set (45 ≈ global set only, meaning the channel has no 7TV set or 7TV is unreachable). |
 | Kick emote shows as `:name:` text | Emote was deleted on Kick (CDN 404) — expected fallback. |
-| Offline player: "can't play" / black video | Recording is `.ts`, still being written, or not faststart. Set MP4 output in Settings; download the file meanwhile. |
+| Offline player: "Preparing this recording for playback" | A finished recording is converted into an MP4 that browsers play. It takes about as long as copying the file and needs that much free space. Long recordings that never played in older versions are converted after the update too. |
+| Offline player: "can't play" / black video | Recording is `.ts` or still being written. Set MP4 output in Settings; download the file meanwhile. |
 | Audio 1 s behind the video in older Kick recordings | Upstream streamerREC delayed Kick audio; images built since 2026-12-22 don't. Repair old files: `docker exec streamrec python -m chatrec.fix_audio` lists them, add `--apply` to fix them in place (no re-encoding). |
 | Offline player: chat out of sync | Chat is anchored to the recording's `started_at`. A stream delay (Kick/OBS) shifts it by a few seconds — this is inherent. |
 | "Update yt-dlp" button fails | Expected — the image filesystem is read-only for the app user. Pull the newest image, it is updated automatically. |

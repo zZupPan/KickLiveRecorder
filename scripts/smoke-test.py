@@ -147,7 +147,8 @@ def check_recordings():
         time.sleep(3)
     for _ in range(20):  # remux, then the pictures
         time.sleep(5)
-        if all(api.status(f"/api/thumb/{r['id']}") == 200 for r in api("/api/recordings")):
+        if all(api.status(f"/api/thumb/{r['id']}") == 200 and api(f"/api/playable/{r['id']}")["state"] == "ready"
+               for r in api("/api/recordings")):
             break
     done = {}
     for site in urls:
@@ -155,16 +156,17 @@ def check_recordings():
         for r in (r for r in api("/api/recordings") if (r.get("platform") or "").lower() == site.lower()):
             out = docker("exec", NAME, "sh", "-c",
                          'f=$(find /recordings -name "*$0*" -type f | head -1); '
-                         'ffprobe -v error -show_entries stream=codec_type:format=duration -of json "$f"', r["id"], ok=False)
+                         'ffprobe -v error -show_entries stream=codec_type:format=duration,format_name -of json "$f"', r["id"], ok=False)
             try:
                 probe = json.loads(out)
                 kinds = sorted(s["codec_type"] for s in probe["streams"] if s["codec_type"] in ("audio", "video"))
                 secs = float(probe["format"]["duration"])
             except (ValueError, KeyError):
-                kinds, secs = [], 0
+                kinds, secs, probe = [], 0, {"format": {}}
             code = api.status(f"/api/files/{r['id']}", headers={"Range": "bytes=0-99"})
-            why.append(f"{r['status']} {kinds} {secs:.0f}s, playback HTTP {code}")
-            if r["status"] == "completed" and kinds == ["audio", "video"] and secs > 30 and code == 206:
+            mp4 = "mp4" in probe["format"].get("format_name", "")
+            why.append(f"{r['status']} {kinds} {secs:.0f}s, playback HTTP {code}{'' if mp4 else ', NOT MP4'}")
+            if r["status"] == "completed" and kinds == ["audio", "video"] and secs > 30 and code == 206 and mp4:
                 good.append(r)
         check(f"record {site}", good, "; ".join(why) or "no recording was made")
         if good:

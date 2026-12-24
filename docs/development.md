@@ -15,6 +15,7 @@ chatrec/                  Kick + Twitch chat recorder, runs inside the streamerR
   categories.py           notes category changes of Kick and Twitch streams being recorded
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit
+  playable.py             converts finished recordings into MP4 that browsers play
   thumbs.py               makes a picture of every finished recording
   fix_audio.py            CLI: repairs old recordings with audio 1 s late
   pages/                  HTML pages
@@ -32,6 +33,7 @@ patches/                  build-time changes to upstream, applied in this order
   08-formats.py           YouTube recording, quality limits on YouTube and Twitch
   09-kick-audio.py        removes upstream's 1 s audio delay for Kick
   10-thumbnails.py        picture from the video on recording cards
+  11-remux.py             replaces upstream's conversion, which gave up after 5 minutes
 requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry

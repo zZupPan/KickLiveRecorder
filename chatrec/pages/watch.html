@@ -382,14 +382,37 @@ async function playerMode() {
     v.addEventListener('timeupdate', reveal);
     v.addEventListener('seeked', reveal);
     v.addEventListener('playing', () => { autoScroll = true; });
+    const overlay = text => {
+      let ov = document.getElementById('vidMsg');
+      if (!text) { if (ov) ov.remove(); return; }
+      if (!ov) { ov = document.createElement('div'); ov.className = 'msg-overlay'; ov.id = 'vidMsg'; v.parentElement.appendChild(ov); }
+      ov.textContent = text;
+    };
+    // A finished recording is first converted for the browser; long ones take minutes.
+    let waiting = false;
+    async function waitUntilPlayable() {
+      let p;
+      try { p = await getJson('/api/playable/' + encodeURIComponent(REC_ID)); }
+      catch (e) { if (waiting) setTimeout(waitUntilPlayable, 5000); return; }
+      if (p.state === 'ready') {
+        if (waiting) { waiting = false; overlay(''); v.load(); }
+        return;
+      }
+      waiting = p.state !== 'failed';
+      overlay({
+        preparing: `Preparing this recording for playback… ${p.percent} %`,
+        queued: 'Waiting to be prepared for playback…',
+        no_space: `Not enough free disk space to prepare this recording for playback. It needs ${fmtSize(p.need)} free, without passing the disk limit.`,
+      }[p.state] || 'This recording could not be prepared for playback. Download it and play it in VLC, for example.');
+      if (waiting) setTimeout(waitUntilPlayable, 3000);
+    }
+    if (!live) waitUntilPlayable();
     v.addEventListener('error', () => {
-      const ov = document.getElementById('vidMsg') || document.createElement('div');
-      ov.className = 'msg-overlay'; ov.id = 'vidMsg';
+      if (waiting || document.getElementById('vidMsg')) return;
       const ext = (rec.filename || '').split('.').pop();
-      ov.textContent = ext === 'ts'
+      overlay(ext === 'ts'
         ? 'This recording is in .ts format — browsers cannot play it directly. Enable MP4 conversion in Settings (or download the file).'
-        : 'Could not play this file — if the stream is still recording, the file becomes playable once it is finalized.';
-      v.parentElement.appendChild(ov);
+        : 'Could not play this file — if the stream is still recording, the file becomes playable once it is finalized.');
     });
   }
   reveal();

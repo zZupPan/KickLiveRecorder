@@ -32,6 +32,7 @@ from . import kick, twitch
 from .categories import CategoryTracker
 from .disk import DiskGuard
 from .live import LiveTracker
+from .playable import Finalizer
 from .seventv import SevenTV
 from .thumbs import Thumbnails
 
@@ -192,6 +193,7 @@ managers = {"kick": kick.KickChatManager(_handle_kick),
             "twitch": twitch.TwitchChatManager(_handle_twitch)}
 guard = DiskGuard(main)
 thumbs = Thumbnails(main)
+finalizer = Finalizer(main, guard)
 
 
 # ── channel watching (in-process — no state file involved) ───────────────────
@@ -429,6 +431,12 @@ async def _thumb(rec_id: str) -> Response:
     return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
+async def _playable(rec_id: str) -> dict:
+    if rec_id not in main.recordings:
+        raise HTTPException(404, "no such recording")
+    return finalizer.status(rec_id)
+
+
 async def _disk_limit() -> dict:
     return guard.status()
 
@@ -444,20 +452,23 @@ def mount(app) -> None:
                           methods=["GET"], include_in_schema=False)
     disk_route = APIRoute("/api/disk-limit", _disk_limit, methods=["GET"], include_in_schema=False)
     thumb_route = APIRoute("/api/thumb/{rec_id}", _thumb, methods=["GET"], include_in_schema=False)
-    app.router.routes[0:0] = [file_route, disk_route, thumb_route] + list(router.routes)
+    playable_route = APIRoute("/api/playable/{rec_id}", _playable, methods=["GET"], include_in_schema=False)
+    app.router.routes[0:0] = [file_route, disk_route, thumb_route, playable_route] + list(router.routes)
     main._start_blocked = guard.blocked
     orig = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(app_):
         async with orig(app_):
+            await asyncio.to_thread(finalizer.recover)
             for manager in managers.values():
                 manager.start()
             tasks = [asyncio.create_task(guard.loop()),
                      asyncio.create_task(watch_loop()),
                      asyncio.create_task(LiveTracker(main, _slug_of).loop()),
                      asyncio.create_task(CategoryTracker(main, _chat_slug).loop()),
-                     asyncio.create_task(thumbs.loop())]
+                     asyncio.create_task(thumbs.loop()),
+                     asyncio.create_task(finalizer.loop())]
             try:
                 yield
             finally:

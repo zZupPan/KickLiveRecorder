@@ -20,6 +20,7 @@ data) load without a session.
 | GET | `/chatrec/watch` | Redirects to the Recordings tab |
 | GET | `/chatrec/watch/<rec-id>` | Offline player for one recording |
 | GET | `/api/files/<rec-id>` | Recording file with HTTP Range support (206) for in-browser playback |
+| GET | `/api/playable/<rec-id>` | `state`: `ready`, `queued`, `preparing` (with `percent`), `no_space` (with `need`) or `failed` |
 | GET | `/api/thumb/<rec-id>` | Picture from the recording (JPEG, 480 px wide); 404 while there is none |
 
 `<slug>` is the channel name on Kick and `twitch.<name>` on Twitch.
