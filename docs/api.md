@@ -21,6 +21,8 @@ data) load without a session.
 | GET | `/chatrec/watch/<rec-id>` | Offline player for one recording |
 | GET | `/api/files/<rec-id>` | Recording file with HTTP Range support (206) for in-browser playback |
 | GET | `/api/playable/<rec-id>` | `state`: `ready`, `queued`, `preparing` (with `percent`), `no_space` (with `need`) or `failed` |
+| GET/PUT | `/api/notifications` | ntfy settings: `server`, `topic`, `app_url`, `events`; `token` can be written only (`has_token` tells whether one is saved) |
+| POST | `/api/notifications/test` | Send a test message with the settings in the body, same fields |
 | GET | `/api/thumb/<rec-id>` | Picture from the recording (JPEG, 480 px wide); 404 while there is none |
 
 `<slug>` is the channel name on Kick and `twitch.<name>` on Twitch.

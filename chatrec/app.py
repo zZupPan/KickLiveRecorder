@@ -35,6 +35,7 @@ from . import kick, twitch
 from .categories import CategoryTracker
 from .disk import DiskGuard
 from .live import LiveTracker
+from .notify import Notifier
 from .playable import Finalizer
 from .seventv import SevenTV
 from .thumbs import Thumbnails
@@ -200,6 +201,7 @@ managers = {"kick": kick.KickChatManager(_handle_kick),
 guard = DiskGuard(main)
 thumbs = Thumbnails(main)
 finalizer = Finalizer(main, guard)
+notifier = Notifier(main, guard, finalizer, managers)
 
 
 # ── channel watching (in-process — no state file involved) ───────────────────
@@ -483,7 +485,10 @@ def mount(app) -> None:
     disk_route = APIRoute("/api/disk-limit", _disk_limit, methods=["GET"], include_in_schema=False)
     thumb_route = APIRoute("/api/thumb/{rec_id}", _thumb, methods=["GET"], include_in_schema=False)
     playable_route = APIRoute("/api/playable/{rec_id}", _playable, methods=["GET"], include_in_schema=False)
-    app.router.routes[0:0] = [file_route, disk_route, thumb_route, playable_route] + list(router.routes)
+    notify_routes = [APIRoute("/api/notifications", notifier.get, methods=["GET"], include_in_schema=False),
+                     APIRoute("/api/notifications", notifier.save, methods=["PUT"], include_in_schema=False),
+                     APIRoute("/api/notifications/test", notifier.test, methods=["POST"], include_in_schema=False)]
+    app.router.routes[0:0] = [file_route, disk_route, thumb_route, playable_route, *notify_routes] + list(router.routes)
     _restrict_static(app)
     main._start_blocked = guard.blocked
     orig = app.router.lifespan_context
@@ -502,7 +507,8 @@ def mount(app) -> None:
                      asyncio.create_task(LiveTracker(main, _slug_of).loop()),
                      asyncio.create_task(CategoryTracker(main, _chat_slug).loop()),
                      asyncio.create_task(thumbs.loop()),
-                     asyncio.create_task(finalizer.loop())]
+                     asyncio.create_task(finalizer.loop()),
+                     asyncio.create_task(notifier.loop())]
             try:
                 yield
             finally:

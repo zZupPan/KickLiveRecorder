@@ -38,6 +38,7 @@ and Twitch.
 - Marks every category change of a Kick or Twitch stream in the player, one click to jump there
 - Shows who is live now and when each channel was last live
 - Can stop all recording at a chosen disk usage and resume once space is freed
+- Notifies you through [ntfy](https://ntfy.sh) when a recording starts, finishes or fails, and more
 - Works on phones as well as on the desktop
 
 | What | Where (default `http://<host>:8080`) |

@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -45,6 +46,9 @@ YOUTUBE = "https://www.youtube.com/@LofiGirl/live"   # streams around the clock
 
 # Harmless options stay in use, the others must not get through in any spelling.
 EXTRA_ARGS = "--limit-rate 50M --netrc-c 'touch /tmp/smoke-ran' -o/tmp/x --no-mtime"
+
+NTFY = "https://ntfy.sh"
+TOPIC = "krl-smoke-" + secrets.token_hex(8)
 
 results: dict[str, dict] = {}
 
@@ -229,6 +233,35 @@ def check_recordings():
     return done
 
 
+def setup_notifications():
+    """Send the messages of this run to a random topic, and cause a problem to report."""
+    try:
+        api("/api/notifications", "PUT", {"topic": TOPIC, "server": NTFY, "token": ""})
+        api("/api/notifications/test", "POST", {"topic": TOPIC, "server": NTFY})
+        cid = api("/api/channels")[0]["id"]   # does not exist on Kick
+        api(f"/api/channels/{cid}/record", "POST")
+        for _ in range(20):
+            time.sleep(3)
+            if all(x["status"] == "error" for x in api("/api/recordings")):
+                break
+        time.sleep(5)
+        for x in api("/api/recordings"):
+            api(f"/api/recordings/{x['id']}", "DELETE")
+    except Exception as e:
+        print("notifications:", e)
+
+
+def check_notifications():
+    try:
+        with urllib.request.urlopen(f"{NTFY}/{TOPIC}/json?poll=1", timeout=30) as r:
+            titles = [json.loads(x).get("title", "") for x in r.read().splitlines()]
+    except Exception as e:
+        return check("notifications", False, e)
+    kinds = ("Test notification", "Recording failed", "Recording started", "Recording finished")
+    counts = {k: sum(t.startswith(k) for t in titles) for k in kinds}
+    check("notifications", all(counts.values()), counts)
+
+
 class Browser:
     """Just enough of the Chrome DevTools Protocol to click through the UI."""
 
@@ -322,6 +355,11 @@ def check_ui(done):
         b.js("closeAdd();switchView('settings')")
         check("ui disk limit", b.wait("document.getElementById('in-disklimit').value==='99'"),
               b.js("document.getElementById('in-disklimit').value"))
+        b.js("setPane('notify',document.querySelector('[data-pane=notify]'))")
+        shown = b.wait(f"document.getElementById('nt-topic')?.value==={TOPIC!r}")
+        b.js("document.getElementById('nt-ev-live')?.click();saveSettings()")
+        saved = b.wait("fetch('/api/notifications').then(r=>r.json()).then(n=>n.events.live)")
+        check("ui notifications", shown and saved, f"topic shown: {shown}, switch saved: {saved}")
         b.cdp("Emulation.setDeviceMetricsOverride", width=412, height=891, deviceScaleFactor=2, mobile=True)
         wide = []
         for view in ("channels", "recordings", "settings"):
@@ -385,7 +423,9 @@ def run(image, old):
     kept = [c["url"] for c in api("/api/channels")]
     limit = api("/api/settings").get("max_disk_percent")
     check("data kept", kept == ["https://kick.com/smoke-test-paused"] and limit == 99, f"{kept}, disk limit {limit}")
+    setup_notifications()
     done = check_recordings()
+    check_notifications()
     try:
         check_ui(done)
     except Exception as e:

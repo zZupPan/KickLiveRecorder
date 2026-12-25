@@ -10,7 +10,7 @@
 | `STATIC_DIR` | `/app` | streamerREC | Web UI location — leave as is. |
 | `STREAMREC_PI_MODE` | unset | streamerREC | `1` reduces CPU/IO load for small devices. |
 
-Everything else (channels, quality, output format, auto-record, webhooks,
+Everything else (channels, quality, output format, auto-record, notifications,
 cookies for age-restricted streams, account) is configured in the web UI and
 persisted in `/recordings/state.json` (account: `/recordings/account.json`).
 
@@ -104,6 +104,35 @@ environment:
 
 Do this only if port 8080 is published on `127.0.0.1`, and never use `*`: others could then
 fake their address. If you are locked out, log in directly on port 8080.
+
+## Notifications
+
+*Settings → Notifications → ntfy* sends messages to your phone or desktop through
+[ntfy](https://ntfy.sh). Install the ntfy app, subscribe to a topic, enter the same topic
+here, press **Send test** and save. You can also paste the whole topic address.
+
+| Send when | Default | Message |
+|---|---|---|
+| Recording starts | on | Platform, category, quality. Sent once data has arrived |
+| Recording finishes | on | Length and file size |
+| Something goes wrong | on | Failed recording with the reason, no data for 3 minutes, chat connection lost for 5 minutes, file that cannot be converted for the browser |
+| Disk space | on | 5 points below the disk limit (95 % full if none is set), limit reached, recording allowed again |
+| Channel goes live | off | Also for paused Kick channels |
+| Category changes | off | New category of a stream being recorded |
+
+- On ntfy.sh topics are public: anyone who knows the name can read the messages. Choose a
+  name that is hard to guess, or use your own server or a protected topic with an access token.
+- *Address of this app* is where your phone reaches the recorder. If set, tapping a
+  message opens the recording.
+- The same problem of a channel is reported again only after 6 hours or after a recording
+  has worked in between.
+- If the server cannot be reached, messages wait (until a restart) and are sent later. The reason is shown
+  next to **Send test**.
+- The settings are in `/recordings/notifications.json`, not in the configuration export,
+  because they can contain the access token.
+
+The webhook (Discord or JSON) is separate and keeps its fixed events: stream live and
+recording finished.
 
 ## Disk limit
 

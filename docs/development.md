@@ -16,6 +16,7 @@ chatrec/                  Kick + Twitch chat recorder, runs inside the streamerR
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit
   playable.py             converts finished recordings into MP4 that browsers play
+  notify.py               ntfy notifications: settings, events, delivery
   ytargs.py               removes dangerous options from the extra yt-dlp arguments
   thumbs.py               makes a picture of every finished recording
   fix_audio.py            CLI: repairs old recordings with audio 1 s late
@@ -36,6 +37,7 @@ patches/                  build-time changes to upstream, applied in this order
   10-thumbnails.py        picture from the video on recording cards
   11-remux.py             replaces upstream's conversion, which gave up after 5 minutes
   12-extra-args.py        checks the extra yt-dlp arguments with chatrec/ytargs.py
+  13-ntfy.py              ntfy settings in the Notifications pane
 requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry
