@@ -35,6 +35,7 @@ and Twitch.
 - Records Kick and Twitch chat with native and 7TV emotes, and replays it in sync
   with the video; no Kick or Twitch account needed
 - Shows a picture from the video for every recording
+- Shows all messages of a user in a recording and searches in its chat
 - Marks every category change of a Kick or Twitch stream in the player, one click to jump there
 - Shows who is live now and when each channel was last live
 - Can stop all recording at a chosen disk usage and resume once space is freed

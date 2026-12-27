@@ -338,6 +338,32 @@ class Browser:
                      **({"text": "\r"} if t == "char" else {}))
 
 
+def check_chat_search(b, site):
+    """Click the name of the last message, search in the user's messages, then in the whole chat."""
+    n = "document.querySelectorAll('#found .msg').length"
+    name = b.js("[...document.querySelectorAll('#chatlog .u')].at(-1)?.textContent")
+    b.js("[...document.querySelectorAll('#chatlog .u')].at(-1)?.click()")
+    own = b.js(f"document.getElementById('chatlog').hidden&&{n}>0&&"
+               f"[...document.querySelectorAll('#found .u')].every(u=>u.textContent==={json.dumps(name)})")
+    of_user = b.js(n)
+
+    def search(text):
+        b.js(f"document.getElementById('findText').value={json.dumps(text)};"
+             "document.getElementById('findText').dispatchEvent(new Event('input'))")
+
+    search("no such text 7f3a9")
+    none = b.wait(f"{n}===0&&document.querySelector('#found .hint')!=null")
+    b.js("document.getElementById('findBtn').click()")
+    back = b.js("!document.getElementById('chatlog').hidden&&document.getElementById('found').hidden")
+    b.js("document.getElementById('findBtn').click()")
+    search((name or "").upper())
+    everywhere = b.wait(f"{n}>={of_user}&&document.querySelectorAll('#found mark').length>0")
+    b.js("document.querySelector('video').currentTime=0;document.querySelector('#found .msg:last-of-type')?.click()")
+    jumped = b.wait("document.querySelector('video').currentTime>0")
+    check(f"ui chat search {site}", own and none and back and everywhere and jumped,
+          f"{of_user} messages of the user: {own}, no result: {none}, back: {back}, found in all: {everywhere}, jump: {jumped}")
+
+
 def check_ui(done):
     with Browser() as b:
         b.open("/")
@@ -398,6 +424,8 @@ def check_ui(done):
             check(f"ui player {site}", text == label and chat and (site != "Kick" or cats),
                   f"button {text!r}, {b.js('document.querySelectorAll(`.msg`).length')} messages, {cats} category marks, "
                   f"video {'loaded' if played and not err else err or 'not loaded'}")
+            if site != "YouTube":
+                check_chat_search(b, site)
         b.open("/chatrec")
         check("ui chat overview", b.wait("/Twitch/.test(document.body.innerText)&&/Kick/.test(document.body.innerText)"))
         check("ui no script errors", not b.errors, "; ".join(b.errors))

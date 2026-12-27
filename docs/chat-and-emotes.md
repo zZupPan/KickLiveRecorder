@@ -115,6 +115,20 @@ so long streams and streams crossing midnight UTC work. The page keeps the
 newest 2000 revealed messages; seek back to see older ones.
 Clicking a message seeks the video to it.
 
+### Messages of one user, search
+
+Clicking a user name replaces the chat with all messages of that user in the recording,
+including those later in the video. The magnifier button searches in the whole chat, in
+messages and user names; opened from a user name, the field searches only in that user's
+messages.
+
+- Upper and lower case and accents do not matter: `prilis` finds `Příliš`. Emotes are
+  found by name.
+- Times are positions in the video. Clicking a result seeks there and keeps the list open;
+  **✕** or Esc returns to the chat.
+- Results are shown 500 at a time. The search runs in the browser on the chat that the
+  player has already loaded, and covers only the open recording.
+
 The player is opened with the **Play + chat** button in the Recordings tab. The
 button is added to upstream's `index.html` at build time by
 `patches/01-play-button.py` (upstream HTML is re-downloaded on every

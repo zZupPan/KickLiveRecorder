@@ -47,7 +47,22 @@
   .chatpane { flex: 1; min-width: 320px; border-left: 1px solid #262b36; display: flex; flex-direction: column; min-height: 0; }
   .chatpane .chat-head { flex: none; padding: 8px 12px; border-bottom: 1px solid #262b36; font-size: 12px;
                          color: #8b93a7; display: flex; align-items: center; gap: 8px; }
-  .chatpane #chatlog { flex: 1; overflow-y: auto; padding: 8px 12px; font-size: 13px; line-height: 1.45; }
+  .chatpane #chatlog, .chatpane #found { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 12px; font-size: 13px; line-height: 1.45; }
+  [hidden] { display: none !important; }
+  /* messages of one user, search */
+  .chat-head span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .chat-head b { color: #e6e6e6; }
+  #findBtn { flex: none; min-width: 34px; padding: 4px 8px; line-height: 1.2; }
+  #findBar { flex: none; padding: 8px 12px; border-bottom: 1px solid #262b36; }
+  #findBar input { width: 100%; height: 34px; padding: 0 10px; font-size: 13px; background: #1c212b; color: #e6e6e6;
+                   border: 1px solid #3a4152; border-radius: 6px; outline: none; }
+  #findBar input:focus { border-color: #53fc18; }
+  #found .msg { border-radius: 4px; padding: 2px 4px; margin: 2px -4px; }
+  #found .msg.on { background: #232a38; }
+  #found .hint { color: #8b93a7; padding: 8px 0; }
+  .msg .u:hover { text-decoration: underline; }
+  .msg mark { background: #ffd54a; color: #14161b; border-radius: 2px; }
+  .msg img.hit { outline: 2px solid #ffd54a; border-radius: 3px; }
   .msg { margin: 2px 0; word-break: break-word; }
   .msg .t { color: #565e70; font-size: 11px; margin-right: 5px; cursor: pointer; }
   .msg .u { font-weight: 600; margin: 0 4px 0 1px; cursor: pointer; }
@@ -79,6 +94,8 @@
 
   @media (max-width: 720px), (pointer: coarse) {
     button, .btn { min-height: 42px; }
+    #findBtn { min-width: 42px; }
+    #findBar input { height: 42px; font-size: 16px; }
   }
   @media (max-width: 720px) {
     .list { padding: 14px 12px; }
@@ -228,8 +245,12 @@ async function playerMode() {
       <div class="chatpane">
         <div class="chat-head">
           <span id="chatInfo">${slug ? 'chat replay — synced to video' : 'no chat (recorded for Kick and Twitch only)'}</span>
+          <span id="findInfo" hidden></span>
+          <button id="findBtn" title="Search chat" aria-label="Search chat" hidden>🔍</button>
         </div>
+        <div id="findBar" hidden><input id="findText" type="text" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
         <div id="chatlog"></div>
+        <div id="found" hidden></div>
       </div>
     </div>`;
 
@@ -297,10 +318,10 @@ async function playerMode() {
   }
   let emotes = Object.create(null);
   let emoteCount = 0;
-  function msgHtml(m) {
+  function msgHtml(m, videoTime) {
     const badges = (m.badges || []).filter(b => b.image)
       .map(b => `<img class="badge" src="${esc(b.image)}" alt="${esc(b.name)}" title="${esc(b.name)}" loading="lazy">`).join('');
-    const time = m.t ? new Date(m.t).toLocaleTimeString() : '';
+    const time = videoTime ? fmtDur(Math.max(0, m.ts - startTs)) : m.t ? new Date(m.t).toLocaleTimeString() : '';
     const c = /^#?[0-9a-f]{3,8}$/i.test(m.color || '') ? m.color : '';
     const color = c ? (c.startsWith('#') ? c : '#' + c) : '#9ad1ff';
     const seek = m.ts != null ? ` data-ts="${m.ts}"` : '';
@@ -322,7 +343,7 @@ async function playerMode() {
     if (n < rendered) { log.innerHTML = ''; rendered = 0; }   // seeked back: rebuild
     // only the newest MAX_DOM messages are kept in the page — long streams have 100k+
     const from = Math.max(rendered, n - MAX_DOM);
-    log.insertAdjacentHTML('beforeend', msgs.slice(from, n).map(msgHtml).join(''));
+    log.insertAdjacentHTML('beforeend', msgs.slice(from, n).map(m => msgHtml(m)).join(''));
     rendered = n;
     if (autoScroll) {
       while (log.childElementCount > MAX_DOM) log.firstElementChild.remove();
@@ -341,6 +362,122 @@ async function playerMode() {
     msgs.sort((a, b) => a.ts - b.ts);
   }
 
+  /* ── messages of one user, search ── */
+  const PAGE = 500;         // results put on the page at once
+  const $ = id => document.getElementById(id);
+  const found = $('found'), findBtn = $('findBtn'), findText = $('findText');
+  let finding = false, user = '', hits = [], shown = 0, typing;
+
+  // Search ignores case and accents: "prilis" finds "Příliš".
+  const fold = s => s.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+  const sameUser = (a, b) => a.toLowerCase() === b.toLowerCase();
+  // Kick writes emotes as [emote:123:name]; only the name is text to search in.
+  const folded = m => m.folded ??= fold((m.content || '').replace(/\[emote:[^\]:]+:([^\]]+)\]/g, '$1'));
+
+  function highlight(box, q) {
+    const texts = document.createTreeWalker(box, NodeFilter.SHOW_TEXT, n =>
+      n.parentElement.closest(user ? '.t, .u' : '.t') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    const nodes = [];
+    while (texts.nextNode()) nodes.push(texts.currentNode);
+    for (const node of nodes) {
+      let flat = '';
+      const at = [];        // position in the folded text -> [start, end] in the original
+      let i = 0;
+      for (const c of node.data) {
+        const f = fold(c);
+        for (let k = 0; k < f.length; k++) at.push([i, i + c.length]);
+        flat += f;
+        i += c.length;
+      }
+      const ranges = [];
+      for (let p = flat.indexOf(q); p >= 0; p = flat.indexOf(q, p + q.length)) ranges.push([at[p][0], at[p + q.length - 1][1]]);
+      for (const [a, b] of ranges.reverse()) {   // from the end, so that positions stay valid
+        const range = document.createRange();
+        range.setStart(node, a);
+        range.setEnd(node, b);
+        range.surroundContents(document.createElement('mark'));
+      }
+    }
+    box.querySelectorAll('img.emote').forEach(e => e.classList.toggle('hit', fold(e.alt).includes(q)));
+  }
+
+  function showHits(count) {
+    found.querySelector('.more')?.remove();
+    const q = fold(findText.value.trim());
+    const part = document.createElement('div');
+    part.innerHTML = hits.slice(shown, count).map(m => msgHtml(m, !live)).join('');
+    if (q) highlight(part, q);
+    found.append(...part.childNodes);
+    shown = Math.min(count, hits.length);
+    if (shown < hits.length) {
+      const more = document.createElement('button');
+      more.className = 'more';
+      more.textContent = `Show more (${(hits.length - shown).toLocaleString()} left)`;
+      more.onclick = () => showHits(shown + PAGE);
+      found.append(more);
+    }
+  }
+
+  // refresh = new messages arrived while the list is open: only add to it
+  function find(refresh) {
+    const q = fold(findText.value.trim());
+    const own = user ? msgs.filter(m => sameUser(m.user || '', user)) : msgs;
+    const list = q ? own.filter(m => folded(m).includes(q) || (!user && fold(m.user || '').includes(q))) : user ? own : [];
+    const added = list.length > hits.length;
+    hits = list;
+    const num = n => n.toLocaleString(), total = `${num(own.length)} message${own.length === 1 ? '' : 's'}`;
+    const info = $('findInfo');
+    info.textContent = q ? `${num(hits.length)} of ${total}` : user ? total : 'search in chat';
+    if (user) {
+      const name = document.createElement('b');
+      name.textContent = user;
+      info.prepend(name, ' · ');
+    }
+    if (refresh) {
+      if (added && shown < PAGE) { found.querySelector('.hint')?.remove(); showHits(PAGE); }
+      else if (added) showHits(shown);
+      return;
+    }
+    found.innerHTML = '';
+    found.scrollTop = shown = 0;
+    if (hits.length) showHits(PAGE);
+    else found.innerHTML = `<div class="hint">${q ? 'Nothing found.' : 'Type a word, an emote or a user name.'}</div>`;
+  }
+
+  function openFind(name) {
+    clearTimeout(typing);
+    finding = true;
+    user = name;
+    findText.value = '';
+    findText.placeholder = user ? `Search messages of ${user}` : 'Search messages and users';
+    for (const id of ['findBar', 'found', 'findInfo']) $(id).hidden = false;
+    log.hidden = $('chatInfo').hidden = true;
+    findBtn.textContent = '✕';
+    findBtn.title = 'Back to chat';
+    findBtn.setAttribute('aria-label', 'Back to chat');
+    autoScroll = true;
+    find();
+    if (!user) findText.focus();
+  }
+  function closeFind() {
+    clearTimeout(typing);
+    finding = false;
+    for (const id of ['findBar', 'found', 'findInfo']) $(id).hidden = true;
+    log.hidden = $('chatInfo').hidden = false;
+    findBtn.textContent = '🔍';
+    findBtn.title = 'Search chat';
+    findBtn.setAttribute('aria-label', 'Search chat');
+    found.innerHTML = '';
+    hits = [];
+    shown = 0;
+    autoScroll = true;
+    log.scrollTop = log.scrollHeight;
+  }
+  findBtn.onclick = () => finding ? closeFind() : openFind('');
+  findText.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => find(), 150); });
+  findText.addEventListener('keydown', ev => { if (ev.key === 'Enter') findText.blur(); });   // hides a phone's keyboard
+  document.addEventListener('keydown', ev => { if (ev.key === 'Escape' && finding) closeFind(); });
+
   if (slug) {
     const info = document.getElementById('chatInfo');
     const replayUrl = `/chatrec/replay/${encodeURIComponent(slug)}?start=`;
@@ -353,10 +490,11 @@ async function playerMode() {
       emotes = Object.assign(Object.create(null), em.emotes);
       emoteCount = Object.keys(emotes).length;
       addMessages(chat.messages);
+      findBtn.hidden = !live && !msgs.length;
       info.textContent = live ? 'chat — live' : !msgs.length ? 'no chat was recorded during this video' : `chat replay — ${msgs.length} messages synced to video`;
       if (live) setInterval(async () => {
         const last = msgs.length ? msgs[msgs.length - 1].ts : startTs;
-        try { addMessages((await getJson(replayUrl + last)).messages); reveal(); }
+        try { addMessages((await getJson(replayUrl + last)).messages); reveal(); if (finding) find(true); }
         catch (e) { /* transient — next poll retries */ }
       }, 5000);
     } catch (e) {
@@ -364,10 +502,17 @@ async function playerMode() {
     }
   }
 
-  // click a message (or its timestamp) → seek the video there
-  log.addEventListener('click', ev => {
+  // click a name → all messages of that user; click a message → seek the video there
+  for (const box of [log, found]) box.addEventListener('click', ev => {
     const el = ev.target.closest('.msg');
-    if (!el || live) return;
+    if (!el || String(getSelection())) return;   // selecting text is not a click
+    const name = ev.target.closest('.u');
+    if (name) return openFind(name.textContent);
+    if (live) return;
+    if (box === found) {
+      found.querySelector('.msg.on')?.classList.remove('on');
+      el.classList.add('on');
+    }
     const ts = parseFloat(el.dataset.ts);
     const v = document.getElementById('player');
     if (ts != null && v && rec.started_at) v.currentTime = Math.max(0, ts - rec.started_at);
