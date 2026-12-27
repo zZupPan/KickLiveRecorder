@@ -131,9 +131,8 @@ curl -s http://<docker-host>:8080/api/health
 2. **Channels** → **Add Channel** → pick the platform and type the channel
    name, e.g. `Kick` + `examplechannel`. For a YouTube
    channel without an `@name`, paste its link.
-3. Check **Settings** (quality, file format, auto-record behaviour). Prefer
-   MP4 output — the offline player cannot play raw `.ts` files in the
-   browser (they are still downloadable). Changes apply after **Save settings**.
+3. Check **Settings** (quality, file format, auto-record behaviour). MP4 is
+   the best choice for playing recordings in the browser. Changes apply after **Save settings**.
 4. That's it. When the channel goes live, streamerREC records the video. Chat
    is recorded **continuously, even while the channel is offline**, for every
    monitored **Kick** and **Twitch** channel in the Channels list — no extra configuration.

@@ -205,7 +205,7 @@ def check_recordings():
     for u in sum(urls.values(), []):
         try:
             api("/api/channels", "POST", {"url": u, "quality": "480p", "monitoring": True, "record_now": True,
-                                          "extra_args": EXTRA_ARGS})
+                                          "extra_args": EXTRA_ARGS, "format": "ts" if u in urls["Kick"] else ""})
         except Exception as e:
             print("add", u, e)
     time.sleep(RECORD_SECONDS)
@@ -415,6 +415,11 @@ def check_ui(done):
         b.js("closeAdd();switchView('settings')")
         check("ui disk limit", b.wait("document.getElementById('in-disklimit').value==='99'"),
               b.js("document.getElementById('in-disklimit').value"))
+        b.js("openCh(Object.values(channels).find(c=>c.format==='ts')?.id)")
+        formats = b.js("[...['in-format','addF','chF'].map(i=>[...document.getElementById(i).options].map(o=>o.value).join('/')),"
+                       "document.getElementById('in-format').value,document.getElementById('chF').value].join()")
+        b.js("closeCh()")
+        check("ui formats", formats == "mp4/mkv,/mp4/mkv,/mp4/mkv,mp4,mp4", formats)
         b.js("setPane('notify',document.querySelector('[data-pane=notify]'))")
         shown = b.wait(f"document.getElementById('nt-topic')?.value==={TOPIC!r}")
         b.js("document.getElementById('nt-ev-live')?.click();saveSettings()")
@@ -470,7 +475,7 @@ def run(image, old):
     guard()
     start(old or image)
     api("/api/account", "POST", {"username": USER, "password": PASSWORD, "confirm_password": PASSWORD})
-    api("/api/settings", "PATCH", {"max_disk_percent": 99})
+    api("/api/settings", "PATCH", {"max_disk_percent": 99, "default_format": "ts"})   # TS must become MP4
     api("/api/channels", "POST", {"url": "https://kick.com/smoke-test-paused", "monitoring": False, "record_now": False})
     time.sleep(6)
     docker("stop", "-t", "20", NAME)

@@ -38,6 +38,7 @@ patches/                  build-time changes to upstream, applied in this order
   11-remux.py             replaces upstream's conversion, which gave up after 5 minutes
   12-extra-args.py        checks the extra yt-dlp arguments with chatrec/ytargs.py
   13-ntfy.py              ntfy settings in the Notifications pane
+  14-no-ts.py             removes the format TS, which yt-dlp does not accept
 requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry
