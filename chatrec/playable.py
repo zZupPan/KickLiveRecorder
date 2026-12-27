@@ -23,6 +23,11 @@ STALLED = 900             # s without any output before ffmpeg is given up
 SPARE = 200 * 1024 ** 2   # bytes that must stay free
 SUFFIX = ".remux.tmp"
 
+# Where Twitch splices another piece into a stream, single frames can carry a display time
+# many hours ahead. MP4 cannot store that and ffmpeg gives up, so such a frame is shown at
+# its decoding time instead. Files without such frames come out exactly the same.
+FIX_TIMES = ("-bsf:v", "setts=pts='if(gt((PTS-DTS)*TB,10)*not(eq(DTS,NOPTS)),DTS,PTS)'")
+
 
 def is_raw(path: Path) -> bool:
     """True for MPEG-TS: packets of 188 bytes, each starting with 0x47."""
@@ -131,7 +136,7 @@ class Finalizer:
         try:
             proc = await asyncio.create_subprocess_exec(
                 "nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path),
-                "-c", "copy", "-f", "mp4", str(out),
+                "-c", "copy", *FIX_TIMES, "-f", "mp4", str(out),
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             seen, since = -1, time.monotonic()
             while proc.returncode is None:

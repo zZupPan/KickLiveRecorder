@@ -164,6 +164,40 @@ async def live_channels():
     return kick, twitch, common
 
 
+# A raw recording in which two frames have a display time 16 hours ahead, as Twitch sends it
+# at times where it splices a stream. Written into the volume while the recorder is stopped.
+SPLICED = """
+import json, subprocess
+f = "/recordings/spliced.mp4"
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30", "-f", "lavfi", "-i", "sine",
+                "-t", "20", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                "-bsf:v", "setts=pts='if(between(N,300,301),PTS+57000/TB,PTS)'", "-f", "mpegts", f], check=True)
+s = json.load(open("/recordings/state.json"))
+s["recordings"]["spliced"] = {"id": "spliced", "channel_id": "", "url": "", "platform": "Twitch", "status": "completed",
+                              "created_at": 1, "started_at": 1, "ended_at": 21, "bytes": 1, "filepath": f, "filename": "spliced.mp4", "log": []}
+json.dump(s, open("/recordings/state.json", "w"))
+"""
+
+
+def add_spliced(image):
+    docker("run", "--rm", "--network", "none", "-v", f"{NAME}:/recordings", image, "python", "-c", SPLICED)
+
+
+def check_spliced():
+    state = ""
+    for _ in range(20):
+        state = api("/api/playable/spliced")["state"]
+        if state in ("ready", "failed"):
+            break
+        time.sleep(2)
+    out = docker("exec", NAME, "ffprobe", "-v", "error", "-show_entries", "format=format_name,duration", "-of", "json",
+                 "/recordings/spliced.mp4", ok=False)
+    f = json.loads(out or "{}").get("format", {})
+    check("convert spliced stream", state == "ready" and "mp4" in f.get("format_name", "") and 19 < float(f["duration"]) < 21,
+          f"{state}, {f}")
+    api("/api/recordings/spliced", "DELETE")
+
+
 def check_recordings():
     kick, twitch, common = asyncio.run(live_channels())
     urls = {"Kick": [f"https://kick.com/{c}" for c, _ in kick],
@@ -440,6 +474,7 @@ def run(image, old):
     api("/api/channels", "POST", {"url": "https://kick.com/smoke-test-paused", "monitoring": False, "record_now": False})
     time.sleep(6)
     docker("stop", "-t", "20", NAME)
+    add_spliced(image)
     api.cookie = ""
     check("start", start(image), "healthy")
     codes = [api.status(p) for p in ("/api/channels", "/api/recordings", "/api/settings", "/chatrec/status")]
@@ -451,6 +486,7 @@ def run(image, old):
     kept = [c["url"] for c in api("/api/channels")]
     limit = api("/api/settings").get("max_disk_percent")
     check("data kept", kept == ["https://kick.com/smoke-test-paused"] and limit == 99, f"{kept}, disk limit {limit}")
+    check_spliced()
     setup_notifications()
     done = check_recordings()
     check_notifications()
