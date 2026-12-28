@@ -281,7 +281,7 @@ class Notifier:
             active = rec.get("status") in ("starting", "recording")
             if rid not in self._seen:
                 self._seen.add(rid)
-                if "notify" not in rec and (active or not self._first):
+                if "notify" not in rec and (active or not self._first) and not rec.get("split_from"):
                     rec["notify"] = "open"
             if "notify" in rec:
                 self._recording(rid, rec, active, now)
@@ -306,7 +306,7 @@ class Notifier:
                 self.main._save_state()
                 self._told = {k: t for k, t in self._told.items() if k[0] != cid}
                 self.send("start", f"Recording started: {name}", self._where(rec), rec.get("url"))
-            if self._data.get(rid, (None, 0))[0] != got:
+            if self._data.get(rid, (None, 0))[0] != got or rec.get("waiting_since"):
                 self._data[rid] = (got, now)
             elif now - self._data[rid][1] >= STALLED and rec.get("status") == "recording" and not rec.get("stopping") \
                     and not any(WORKING.match(x) for x in (rec.get("log") or [])[-30:]):
@@ -333,6 +333,8 @@ class Notifier:
         elif started or rec.get("bytes"):
             self._ended[cid] = now
             text = f"{span((rec.get('ended_at') or now) - begun)}, {size(rec.get('bytes'))}"
+            if drops := len(rec.get("parts") or "1") - 1:
+                text += f"\nThe stream was interrupted {drops}×, the parts are being joined."
             if self._first:
                 text += "\nIt ended because the recorder was restarted."
             self.send("finish", f"Recording finished: {name}", text, self._watch_link(rid))

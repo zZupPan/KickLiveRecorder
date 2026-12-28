@@ -33,6 +33,14 @@ Messages sent while disconnected are lost.
 3. Each chat message, and the text of resubscription and similar notices, is
    appended to the day's log. Deleted messages stay in the log.
 
+## Chat activity in the player
+
+The graph above the categories shows how many people wrote within 20 s. A moment is marked as
+a peak when that is at least twice the usual number (the median of the 10 minutes before and
+after). One person writing a lot does not count. A click on a peak, or ⏮ ⏭, jumps to 10 s
+before it, because the chat reacts late. It is calculated in the browser from the recorded
+chat, so it also works for old recordings.
+
 ## Log format
 
 `/recordings/chatrec/<channel>/YYYY-MM-DD.jsonl` — one JSON object per line,

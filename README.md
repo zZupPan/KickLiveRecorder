@@ -36,6 +36,8 @@ and Twitch.
   with the video; no Kick or Twitch account needed
 - Shows a picture from the video for every recording
 - Shows all messages of a user in a recording and searches in its chat
+- Keeps one recording when a Kick or Twitch stream drops and comes back (optional)
+- Shows how busy the chat was over time and marks the moments when it suddenly got busier
 - Marks every category change of a Kick or Twitch stream in the player, one click to jump there
 - Shows who is live now and when each channel was last live
 - Can stop all recording at a chosen disk usage and resume once space is freed

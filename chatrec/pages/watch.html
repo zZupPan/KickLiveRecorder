@@ -44,6 +44,21 @@
   #cats .chips button:disabled { cursor: default; border-color: #3a4152; }
   #cats .chips i { width: 9px; height: 9px; border-radius: 50%; }
   #cats .chips span { color: #8b93a7; font-variant-numeric: tabular-nums; }
+  /* chat activity: graph over the whole recording, peaks and interruptions marked */
+  #act { flex: none; background: #12151b; border-top: 1px solid #262b36; padding: 6px 10px 8px; }
+  #act + #cats:not([hidden]) { border-top: 0; padding-top: 0; }
+  #act .top { display: flex; align-items: center; gap: 6px; color: #8b93a7; font-size: 12px; margin-bottom: 5px; }
+  #act .top span { flex: 1; min-width: 0; }
+  #act .top button { flex: none; min-width: 38px; padding: 3px 10px; }
+  #act .plot { position: relative; height: 32px; background: #1a1e27; border-radius: 3px; overflow: hidden; cursor: pointer; }
+  #act svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  #act svg path { fill: #56607a; }
+  #act .plot i { position: absolute; top: 0; bottom: 0; min-width: 4px; }
+  #act .peak { background: #ffb02e59; border-top: 3px solid #ffb02e; }
+  #act .peak:hover, #act .peak.on { background: #ffb02e99; }
+  #act .gap { background: repeating-linear-gradient(135deg, #7a2f35 0 4px, #1a1e27 4px 8px); }
+  #act .plot b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
+  #skipGap { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1; white-space: nowrap; background: #14161be6; }
   .chatpane { flex: 1; min-width: 320px; border-left: 1px solid #262b36; display: flex; flex-direction: column; min-height: 0; }
   .chatpane .chat-head { flex: none; padding: 8px 12px; border-bottom: 1px solid #262b36; font-size: 12px;
                          color: #8b93a7; display: flex; align-items: center; gap: 8px; }
@@ -81,7 +96,7 @@
     .left { flex: 2.4; max-height: none; }
     .video { flex: 1; aspect-ratio: auto; }
     #cats { padding: 4px 8px; }
-    #cats .bar { display: none; }
+    #cats .bar, #act { display: none; }
     .chatpane { flex: 1; min-width: 220px; border-top: 0; border-left: 1px solid #262b36; }
     body.watch header { padding: 3px 10px; flex-wrap: nowrap; }
     body.watch header .meta { display: none; }
@@ -201,6 +216,95 @@ function categoryMarks(rec, startTs, video) {
   size();
 }
 
+/* ── chat activity ──
+   Finds the moments when clearly more people write than is usual at that time of the
+   stream: at least twice the median of the 10 minutes before and after. */
+const STEP = 5;           // s per point
+const REACTION = 10;      // s between something happening and the chat reacting
+function chatPeaks(times, length, gaps) {
+  // times: [seconds, user]. One person counts once per step, so spam is not a peak.
+  const n = Math.max(1, Math.ceil(length / STEP)), users = Array.from({ length: n }, () => new Set());
+  for (const [t, user] of times) if (t >= 0 && t < length) users[Math.floor(t / STEP)].add(user);
+  const raw = users.map(u => u.size), at = i => raw[i] || 0;
+  const level = raw.map((_, i) => at(i - 1) + at(i) + at(i + 1) + at(i + 2));       // people in 20 s
+  const near = 600 / STEP, usual = [];
+  for (let i = 0; i < n; i += 6) {
+    const part = level.slice(Math.max(0, i - near), i + near + 1).sort((a, b) => a - b);
+    usual.push(part[part.length >> 1]);
+  }
+  const base = i => usual[Math.floor(i / 6)], inGap = t => gaps.some(g => t >= g.from - STEP && t <= g.to + 60);
+  let peaks = [], last = null;
+  level.forEach((v, i) => {
+    const b = base(i);
+    if (v < Math.max(2 * b, b + 3 * Math.sqrt(b) + 5) || inGap(i * STEP)) return;
+    if (!last || i - last.end > 20 / STEP) peaks.push(last = { start: i, end: i, times: 0 });
+    last.end = i;
+    last.times = Math.max(last.times, v / Math.max(1, b));
+  });
+  // only the strongest ones of a very lively chat
+  const most = Math.max(12, Math.round(length / 3600 * 8));
+  peaks = peaks.sort((a, b) => b.times - a.times).slice(0, most).sort((a, b) => a.start - b.start);
+  return { level, peaks: peaks.map(p => ({ from: p.start * STEP, to: Math.min(length, (p.end + 1) * STEP), times: p.times })) };
+}
+function activityMarks(rec, startTs, video, msgs) {
+  const box = document.getElementById('act');
+  const gaps = (rec.gaps || []).map(g => ({ from: g.from - startTs, to: g.to - startTs }));
+  const times = msgs.map(m => [m.ts - startTs, m.user]);
+  let peaks = [], length = 0;
+
+  function draw() {
+    if (!Number.isFinite(video.duration) || !video.duration || video.duration === length) return;
+    length = video.duration;
+    const found = chatPeaks(times, length, gaps), pct = t => (100 * t / length).toFixed(3) + '%';
+    peaks = found.peaks;
+    const chat = times.some(([t]) => t >= 0 && t < length);
+    if (!chat && !gaps.length) return;
+    const per = Math.max(1, Math.ceil(found.level.length / 800)), points = [];
+    for (let i = 0; i < found.level.length; i += per) points.push(Math.max(...found.level.slice(i, i + per)));
+    const top = Math.max(1, ...points), last = Math.max(1, points.length - 1);
+    const path = points.map((v, i) => `L${(1000 * i / last).toFixed(1)} ${(100 - 88 * v / top).toFixed(1)}`).join('');
+    const mark = (kind, i, m, title) => `<i class="${kind}" data-${kind}="${i}" title="${title}" style="left:${pct(m.from)};width:${pct(m.to - m.from)}"></i>`;
+    box.innerHTML = `<div class="top"><span>${chat ? `Chat activity · ${peaks.length || 'no'} peak${peaks.length === 1 ? '' : 's'}` : 'Interruptions'}</span>` +
+      (peaks.length ? '<button data-go="-1" title="Previous chat peak" aria-label="Previous chat peak">⏮</button><button data-go="1" title="Next chat peak" aria-label="Next chat peak">⏭</button>' : '') + '</div>' +
+      `<div class="plot">${chat ? `<svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0 100${path}L1000 100Z"/></svg>` : ''}` +
+      gaps.map((g, i) => mark('gap', i, g, `${fmtDur(g.from)} – ${fmtDur(g.to)} stream interrupted, click to skip`)).join('') +
+      peaks.map((p, i) => mark('peak', i, p, `${fmtDur(p.from)} chat ${p.times.toFixed(1)}× busier than usual`)).join('') + '<b></b></div>';
+    box.hidden = false;
+    update();
+  }
+  const start = p => Math.max(0, p.from - REACTION);
+  let skip;
+  function update() {
+    if (!length) return;
+    const t = video.currentTime, pos = box.querySelector('.plot b');
+    if (pos) pos.style.left = 100 * t / length + '%';
+    box.querySelectorAll('.peak').forEach((e, i) => e.classList.toggle('on', t >= start(peaks[i]) - 0.5 && t <= peaks[i].to));
+    const gap = gaps.find(g => t >= g.from && t < g.to - 1);
+    if (gap && !skip) {
+      skip = document.createElement('button');
+      skip.id = 'skipGap';
+      skip.textContent = 'Stream interrupted · Skip ⏭';
+      video.parentElement.append(skip);
+    } else if (!gap && skip) { skip.remove(); skip = null; }
+    if (skip) skip.onclick = () => { video.currentTime = gap.to; };
+  }
+  box.addEventListener('click', ev => {
+    const go = ev.target.closest('[data-go]'), el = ev.target, t = video.currentTime;
+    if (go) {
+      const next = go.dataset.go > 0 ? peaks.find(p => start(p) > t + 1) : peaks.findLast(p => start(p) < t - 3);
+      if (next) video.currentTime = start(next);
+    } else if (el.dataset.peak) video.currentTime = start(peaks[+el.dataset.peak]);
+    else if (el.dataset.gap) video.currentTime = gaps[+el.dataset.gap].to;
+    else if (el.closest('.plot')) {
+      const r = el.closest('.plot').getBoundingClientRect();
+      video.currentTime = length * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width));
+    }
+  });
+  for (const e of ['loadedmetadata', 'durationchange']) video.addEventListener(e, draw);
+  for (const e of ['timeupdate', 'seeked']) video.addEventListener(e, update);
+  draw();
+}
+
 /* ── player mode: recorded file + time-synced chat replay ── */
 async function playerMode() {
   let rec, problem = 'Recording not found.';
@@ -229,7 +333,7 @@ async function playerMode() {
       <span class="meta">${esc(rec.platform || '')} · ${new Date((rec.created_at || 0) * 1000).toLocaleString()} ·
         ${fmtDur((rec.ended_at || Date.now() / 1000) - startTs)} · ${fmtSize(rec.bytes)}</span>
       <span id="statusPill" class="pill ${live ? 'live' : (rec.status === 'error' ? 'err' : 'off')}">
-        ${live ? '● REC' : esc(rec.status)}</span>
+        ${rec.waiting_since ? 'interrupted, waiting for the stream' : live ? '● REC' : esc(rec.status)}</span>
       <span class="spacer"></span>
       ${slug ? `<a href="/chatrec/view/${encodeURIComponent(slug)}" target="_blank" style="text-decoration:none"><button>chat<span class="hide-sm"> only</span></button></a>` : ''}
       <a href="/api/download/${encodeURIComponent(REC_ID)}" style="text-decoration:none"><button><span class="hide-sm">download </span>⬇</button></a>
@@ -240,6 +344,7 @@ async function playerMode() {
         ${live || !rec.filepath ? `<div class="msg-overlay" id="vidMsg">${live ? 'recording in progress — file not playable until it finishes' : 'no file on disk'}</div>` : ''}
         ${rec.filepath ? `<video id="player" controls playsinline preload="metadata" src="/api/files/${encodeURIComponent(REC_ID)}"></video>` : ''}
       </div>
+      <div id="act" hidden></div>
       <div id="cats" hidden></div>
       </div>
       <div class="chatpane">
@@ -523,6 +628,7 @@ async function playerMode() {
 
   const v = document.getElementById('player');
   categoryMarks(rec, startTs, live ? null : v);
+  if (v && !live) activityMarks(rec, startTs, v, msgs);
   if (v) {
     v.addEventListener('timeupdate', reveal);
     v.addEventListener('seeked', reveal);
@@ -540,6 +646,7 @@ async function playerMode() {
       try { p = await getJson('/api/playable/' + encodeURIComponent(REC_ID)); }
       catch (e) { if (waiting) setTimeout(waitUntilPlayable, 5000); return; }
       if (p.state === 'ready') {
+        if (waiting && rec.parts) return location.reload();   // joined just now: length and interruptions are known
         if (waiting) { waiting = false; overlay(''); v.load(); }
         return;
       }

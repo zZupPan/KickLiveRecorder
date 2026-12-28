@@ -78,7 +78,7 @@ class LiveTracker:
 
     def _recording(self, ch: dict) -> dict | None:
         rec = self.main.recordings.get(ch.get("recording_id") or "")
-        return rec if rec and rec.get("status") == "recording" else None
+        return rec if rec and rec.get("status") == "recording" and not rec.get("waiting_since") else None
 
     async def tick(self) -> None:
         main, dirty = self.main, False

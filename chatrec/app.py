@@ -35,6 +35,7 @@ from . import kick, twitch
 from .categories import CategoryTracker
 from .disk import DiskGuard
 from .live import LiveTracker
+from .resume import Resumer
 from .notify import Notifier
 from .playable import Finalizer
 from .seventv import SevenTV
@@ -200,7 +201,8 @@ managers = {"kick": kick.KickChatManager(_handle_kick),
             "twitch": twitch.TwitchChatManager(_handle_twitch)}
 guard = DiskGuard(main)
 thumbs = Thumbnails(main)
-finalizer = Finalizer(main, guard)
+resumer = Resumer(main, guard.blocked)
+finalizer = Finalizer(main, guard, resumer)
 notifier = Notifier(main, guard, finalizer, managers)
 
 
@@ -491,6 +493,7 @@ def mount(app) -> None:
     app.router.routes[0:0] = [file_route, disk_route, thumb_route, playable_route, *notify_routes] + list(router.routes)
     _restrict_static(app)
     main._start_blocked = guard.blocked
+    main._resumer = resumer
     orig = app.router.lifespan_context
 
     @asynccontextmanager

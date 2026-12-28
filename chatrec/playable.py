@@ -12,8 +12,10 @@ moving it to the front would mean writing the whole file twice.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
+import uuid
 from pathlib import Path
 
 log = logging.getLogger("chatrec")
@@ -39,9 +41,47 @@ def is_raw(path: Path) -> bool:
     return len(head) > 188 and all(head[i] == 0x47 for i in range(0, len(head), 188))
 
 
+async def run(*cmd: str) -> tuple[bytes, str]:
+    proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.DEVNULL,
+                                                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), 120)
+    except asyncio.TimeoutError:
+        raise RuntimeError(f"{cmd[0]} takes too long") from None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    return out, err.decode("utf-8", "replace")
+
+
+async def ffprobe(path: Path, entries: str) -> dict:
+    out, _ = await run("ffprobe", "-v", "error", "-show_entries", entries, "-of", "json", str(path))
+    return json.loads(out or b"{}")
+
+
+async def probe(path: Path, clock: float) -> tuple[float, tuple]:
+    """(length in s, format) of a recorded file; files of the same format can be joined.
+    `clock` is how long recording it took."""
+    try:
+        info = await ffprobe(path, "format=duration:stream=codec_type,codec_name,width,height,pix_fmt,sample_rate,channels")
+        seconds = float(info["format"]["duration"])
+    except (RuntimeError, ValueError, KeyError):
+        return 0.0, ()
+    streams = [s for s in info.get("streams", []) if s.get("codec_type") in ("video", "audio")]
+    if not any(s["codec_type"] == "video" for s in streams):
+        return 0.0, ()
+    if seconds > clock + 120:   # broken times, see FIX_TIMES
+        seconds = clock
+    keys = ("codec_name", "width", "height", "pix_fmt", "sample_rate", "channels")
+    # Joining MPEG-TS with real MP4 would lose the sound.
+    return seconds, (is_raw(path), *sorted(tuple(str(s.get(k)) for k in keys) for s in streams))
+
+
 class Finalizer:
-    def __init__(self, main, guard):
-        self.main, self.guard = main, guard
+    def __init__(self, main, guard, resumer=None):
+        self.main, self.guard, self.resumer = main, guard, resumer
+        self._parts: dict[str, set[str]] = {}   # id -> files not joined yet
         self._ok: set[tuple] = set()       # (id, file) known to be playable
         self._failed: set[tuple] = set()   # tried again after a restart
         self._waiting: dict[str, int] = {}  # id -> bytes of free space needed
@@ -51,7 +91,7 @@ class Finalizer:
     def status(self, rid: str) -> dict:
         rec = self.main.recordings.get(rid) or {}
         path = Path(rec.get("filepath") or "")
-        if path.suffix != ".mp4" or (rid, str(path)) in self._ok or not is_raw(path):
+        if path.suffix != ".mp4" or (rid, str(path)) in self._ok or not (is_raw(path) or rec.get("parts")):
             return {"state": "ready"}
         if (rid, str(path)) in self._failed:
             return {"state": "failed"}
@@ -70,6 +110,10 @@ class Finalizer:
         for tmp in root.rglob("*" + SUFFIX):
             tmp.unlink(missing_ok=True)
         for rid, rec in self.main.recordings.items():
+            if self.resumer and rec.get("status") != "archived" and (rec.get("parts") or rec.get("part")) \
+                    and self.resumer.recover(rec):
+                log.info("recording %s: %d file(s) to finish", rid, len(rec.get("parts") or "1"))
+                continue
             if rec.get("status") not in ("recording", "starting") or rec.get("pid"):
                 continue
             path = Path(rec.get("filepath") or "")
@@ -107,35 +151,121 @@ class Finalizer:
         return free > size + SPARE and not (limit and 100 * (used + size) / ((used + free) or 1) >= limit)
 
     async def tick(self) -> None:
+        self._forget()
         todo = []
         for rid, rec in list(self.main.recordings.items()):
             key = (rid, rec.get("filepath") or "")
             path = Path(key[1])
             if path.suffix != ".mp4" or key in self._ok or key in self._failed or not self._finished(rid, rec):
                 continue
-            if is_raw(path):
+            if rec.get("parts") or is_raw(path):
                 todo.append((rec.get("ended_at") or 0, rid, path))
             elif path.is_file():
                 self._ok.add(key)
         self._waiting = {k: v for k, v in self._waiting.items() if any(k == t[1] for t in todo)}
         for _, rid, path in sorted(todo, reverse=True):
-            size = path.stat().st_size
+            rec = self.main.recordings.get(rid)
+            if not rec or not path.is_file():
+                continue
+            if rec.get("parts"):
+                await self._sort(rid, rec, path)
+            parts = rec.get("parts") or []
+            size = path.stat().st_size + sum(Path(p["path"]).stat().st_size for p in parts[1:])
             if self._has_space(size):
                 self._waiting.pop(rid, None)
-                await self._convert(rid, path, size)
+                await self._convert(rid, path, size, parts)
                 return   # look again, a newer recording may have finished
             if rid not in self._waiting:
                 log.warning("playable: %s needs %.1f GB of free space to be converted", path.name, size / 1e9)
             self._waiting[rid] = size + SPARE
 
-    async def _convert(self, rid: str, path: Path, size: int) -> None:
+    # -- recordings made of several files, see resume.py -----------------------
+    def _forget(self) -> None:
+        """Delete the remaining files of recordings that were deleted before they were joined."""
+        recs = self.main.recordings
+        now = {rid: {p["path"] for p in r["parts"]} for rid, r in recs.items() if r.get("parts")}
+        for rid, paths in self._parts.items():
+            if rid not in recs:
+                used = {r.get("filepath") for r in recs.values()}.union(*now.values())
+                for p in paths - used:
+                    Path(p).unlink(missing_ok=True)
+        self._parts = now
+
+    async def _sort(self, rid: str, rec: dict, path: Path) -> None:
+        """Measure the files. The first one that does not match, for example after a change
+        of the resolution, and all after it become a recording of their own."""
+        parts = rec["parts"]
+        parts[0]["path"] = str(path)   # it may have been archived meanwhile
+        kept, form = [], None
+        for i, p in enumerate(parts):
+            file = Path(p["path"])
+            if i and not file.is_file():
+                continue
+            p["seconds"], this = await probe(file, p["end"] - p["at"])
+            if i and not p["seconds"]:
+                log.warning("playable: %s has no usable picture and sound, left out", file.name)
+                continue
+            if form and this != form:
+                self._split(rid, rec, parts[i:])
+                break
+            form = this
+            kept.append(p)
+        if len(kept) > 1:
+            rec["parts"] = kept
+        else:
+            del rec["parts"]
+        rec.update(ended_at=kept[-1]["end"], bytes=sum(p["bytes"] for p in kept))
+        self.main._save_state()
+
+    def _split(self, rid: str, rec: dict, parts: list[dict]) -> None:
+        new, at = uuid.uuid4().hex[:8], parts[0]["at"]
+        cats = rec.get("categories") or []
+        first = next((c for c in reversed(cats) if c["t"] <= at), None)
+        copy = {k: v for k, v in rec.items() if k not in ("notify", "gaps", "part", "waiting_since")}
+        copy.update(id=new, split_from=rid, created_at=at, started_at=at, log=[], parts=parts,
+                    filepath=parts[0]["path"], filename=Path(parts[0]["path"]).name,
+                    bytes=sum(p["bytes"] for p in parts), ended_at=parts[-1]["end"],
+                    categories=([{**first, "t": at}] if first else []) + [c for c in cats if c["t"] > at])
+        if len(parts) == 1:
+            del copy["parts"]
+        self.main.recordings[new] = copy
+        log.info("playable: %s continues as recording %s, its files cannot be joined", rid, new)
+
+    async def _check_joined(self, out: Path, parts: list[dict], starts: list[float]) -> None:
+        """Both tracks must be complete and the picture must be readable after every join."""
+        end = starts[-1] + parts[-1]["seconds"]
+        info = await ffprobe(out, "stream=codec_type,duration")
+        for s in info.get("streams", []):
+            if abs(float(s.get("duration") or 0) - end) > 3 + end * 0.002:
+                raise RuntimeError(f"joined {s['codec_type']} lasts {s.get('duration')} s instead of {end:.0f}")
+        for at in starts[1:]:
+            _, err = await run("nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{at:.3f}", "-t", "4",
+                               "-i", str(out), "-f", "null", "-")
+            if err.count("\n") > 20:
+                raise RuntimeError(f"joined file is damaged at {at:.0f} s")
+
+    async def _convert(self, rid: str, path: Path, size: int, parts: list[dict] = ()) -> None:
         out = path.with_name(path.name + SUFFIX)
+        todo = path.with_name(path.name + ".list" + SUFFIX)
+        source, starts = ("-i", str(path)), []
         self._current = (rid, size, out)
         begun = time.monotonic()
         proc = None
         try:
+            if parts:
+                # An interruption stays in the video as a still picture, so that the
+                # time in the video matches the clock, which chat and categories follow.
+                for p in parts:
+                    starts.append(max(starts[-1] + parts[len(starts) - 1]["seconds"], p["at"] - parts[0]["at"]) if starts else 0.0)
+                lines = []
+                for i, p in enumerate(parts):
+                    lines.append("file '" + p["path"].replace("'", "'\\''") + "'")
+                    if i + 1 < len(parts):
+                        lines.append(f"duration {starts[i + 1] - starts[i]:.3f}")
+                todo.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                source = ("-f", "concat", "-safe", "0", "-i", str(todo))
             proc = await asyncio.create_subprocess_exec(
-                "nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(path),
+                "nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y", *source,
                 "-c", "copy", *FIX_TIMES, "-f", "mp4", str(out),
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             seen, since = -1, time.monotonic()
@@ -151,16 +281,33 @@ class Finalizer:
             # A complete copy is a little smaller than the source, never half of it.
             if proc.returncode or not out.exists() or out.stat().st_size < size / 2:
                 raise RuntimeError(f"ffmpeg exit code {proc.returncode}")
+            if parts:
+                await self._check_joined(out, parts, starts)
             rec = self.main.recordings.get(rid)
             if not rec or rec.get("filepath") != str(path) or not path.exists():
                 return   # deleted or moved meanwhile; a moved file is found again
             out.replace(path)
             rec["bytes"] = path.stat().st_size
+            if parts:
+                begin = rec.get("started_at") or parts[0]["at"]
+                gaps = [(begin + starts[i] + p["seconds"], begin + starts[i + 1]) for i, p in enumerate(parts[:-1])]
+                rec["gaps"] = [{"from": a, "to": b} for a, b in gaps if b - a >= 1]
+                del rec["parts"]
+                for p in parts[1:]:
+                    Path(p["path"]).unlink(missing_ok=True)
             self._ok.add((rid, str(path)))
             self.main._save_state()
-            log.info("playable: converted %s (%.1f GB) in %.0f s", path.name, size / 1e9, time.monotonic() - begun)
+            log.info("playable: " + (f"joined {len(parts)} files into" if parts else "converted") + " %s (%.1f GB) in %.0f s", path.name, size / 1e9, time.monotonic() - begun)
         except (RuntimeError, OSError) as exc:
-            if path.exists():
+            rec = self.main.recordings.get(rid)
+            if parts and rec and rec.get("parts"):
+                log.warning("playable: cannot join the files of %s, keeping them apart: %s", rid, exc)
+                for p in parts[1:]:
+                    self._split(rid, rec, [p])
+                del rec["parts"]
+                rec.update(bytes=parts[0]["bytes"], ended_at=parts[0]["end"])
+                self.main._save_state()
+            elif path.exists():
                 self._failed.add((rid, str(path)))
                 log.warning("playable: cannot convert %s: %s", path.name, exc)
         finally:
@@ -168,4 +315,5 @@ class Finalizer:
                 proc.kill()
                 await proc.wait()
             out.unlink(missing_ok=True)
+            todo.unlink(missing_ok=True)
             self._current = None

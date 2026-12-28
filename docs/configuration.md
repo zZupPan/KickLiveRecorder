@@ -52,6 +52,23 @@ docker run --rm -v <stack>_streamrec_recordings:/from -v /srv/recordings:/to \
 docker compose up -d
 ```
 
+## Interrupted streams
+
+By default a recording ends when the stream drops, and a new one starts at the next check.
+**Settings → Recording → Continue After an Interruption** sets how many minutes (up to 60)
+to wait for a Kick or Twitch stream to come back; 5 is a good start. While waiting, the
+channel is checked every 10 s, and what follows goes into the same recording.
+
+- The video shows a still picture during the interruption, so the chat stays in sync. The
+  player marks it and offers to skip it.
+- A stream that has really ended looks the same as an interruption: the recording is
+  finished, and reported by notifications, only after the wait. **Stop** ends it at once.
+- Joining needs free space for one more copy of the recording for a while. The parts are deleted
+  only after the result has been checked. If they cannot be joined, for example because the
+  resolution has changed, they stay as separate recordings.
+- After a restart of the container, the parts are joined and a new recording starts.
+- Works for the MP4 format only.
+
 ## Security
 
 - **Guest mode** (no account): anyone who can reach port 8080 can control the

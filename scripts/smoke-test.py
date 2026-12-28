@@ -175,12 +175,83 @@ subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=3
 s = json.load(open("/recordings/state.json"))
 s["recordings"]["spliced"] = {"id": "spliced", "channel_id": "", "url": "", "platform": "Twitch", "status": "completed",
                               "created_at": 1, "started_at": 1, "ended_at": 21, "bytes": 1, "filepath": f, "filename": "spliced.mp4", "log": []}
+s["channels"]["fake"] = {"id": "fake", "url": "FAKE_URL", "platform": "Kick", "display_name": "interrupted", "username": "interrupted",
+                         "monitoring": False, "created_at": 1}
 json.dump(s, open("/recordings/state.json", "w"))
 """
 
 
+# A fake live stream on the container's own address. Its URL contains kick.com, which is how
+# streamerREC tells platforms apart. It fails while /tmp/down exists.
+FAKE_URL = "http://127.0.0.1:9000/kick.com/krl-smoke-interrupted/live.m3u8"
+FAKE_LIVE = """
+import http.server, os, subprocess, time
+subprocess.run("mkdir -p /tmp/l; ffmpeg -v error -y -f lavfi -i testsrc=s=320x180:r=15 -f lavfi -i sine -t 160 -c:v libx264 "
+               "-preset ultrafast -g 30 -c:a aac -f hls -hls_time 2 -hls_list_size 0 -hls_segment_filename /tmp/l/%d.ts /tmp/l/a.m3u8", shell=True, check=True)
+begin = time.time()
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        n = int((time.time() - begin) / 2) + 6
+        if os.path.exists("/tmp/down"): code, data = 502, b""
+        elif self.path.endswith(".m3u8"):
+            code, data = 200, ("#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:%d\\n" % (n - 6)
+                               + "".join("#EXTINF:2.0,\\n%d.ts\\n" % i for i in range(n - 6, n))).encode()
+        else: code, data = 200, open("/tmp/l/" + os.path.basename(self.path), "rb").read()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/vnd.apple.mpegurl" if self.path.endswith("8") else "video/mp2t")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+http.server.ThreadingHTTPServer(("127.0.0.1", 9000), H).serve_forever()
+"""
+
+
+def check_interrupted():
+    """A stream that drops for a few seconds must end up as one recording of the full length."""
+    try:
+        api("/api/settings", "PATCH", {"resume_minutes": 5})
+        docker("exec", "-d", NAME, "python", "-c", FAKE_LIVE)
+        for _ in range(60):
+            time.sleep(1)
+            if docker("exec", NAME, "curl", "-s", FAKE_URL, ok=False).startswith("#EXTM3U"):
+                break
+        api("/api/channels/fake/record", "POST")
+        time.sleep(20)
+        docker("exec", NAME, "touch", "/tmp/down")
+        time.sleep(8)
+        waited = [bool(x.get("waiting_since")) for x in api("/api/recordings") if x["channel_id"] == "fake"]
+        docker("exec", NAME, "rm", "/tmp/down")
+        time.sleep(30)
+        api("/api/channels/fake/stop", "POST")
+        for _ in range(20):
+            time.sleep(2)
+            recs = [x for x in api("/api/recordings") if x["channel_id"] == "fake"]
+            if all(x["status"] != "recording" and "parts" not in x for x in recs):
+                break
+        out = docker("exec", NAME, "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "json",
+                     recs[0]["filepath"], ok=False)
+        lengths = {s["codec_type"]: float(s["duration"]) for s in json.loads(out or "{}").get("streams", [])}
+        clock = recs[0]["ended_at"] - recs[0]["started_at"]
+        files = docker("exec", NAME, "sh", "-c", "find /recordings -path '*interrupted*' -type f | wc -l").strip()
+        check("interrupted stream", waited == [True] and len(recs) == 1 and len(recs[0].get("gaps") or []) == 1 and files == "1"
+              and len(lengths) == 2 and all(abs(x - clock) < 8 for x in lengths.values()),
+              f"{len(recs)} recording(s), {files} file(s), waited: {waited}, gaps: {len(recs[0].get('gaps') or [])}, "
+              f"lengths {lengths}, clock {clock:.0f} s")
+        for x in recs:
+            api(f"/api/recordings/{x['id']}", "DELETE")
+        api("/api/channels/fake", "DELETE")
+    except Exception as e:
+        check("interrupted stream", False, f"{type(e).__name__}: {e}")
+
+
+# What the player marks as a chat peak: a burst of many people, not one person writing a lot.
+PEAKS = """(()=>{const t=[];for(let i=0;i<1800;i+=2)t.push([i,'u'+i%40]);for(let i=0;i<30;i+=.4)t.push([900+i,'v'+i]);
+for(let i=0;i<30;i+=.2)t.push([400+i,'spam']);return JSON.stringify(chatPeaks(t,1800,[]).peaks.map(p=>Math.round(p.from/60)))})()"""
+
+
 def add_spliced(image):
-    docker("run", "--rm", "--network", "none", "-v", f"{NAME}:/recordings", image, "python", "-c", SPLICED)
+    docker("run", "--rm", "--network", "none", "-v", f"{NAME}:/recordings", image, "python", "-c", SPLICED.replace("FAKE_URL", FAKE_URL))
 
 
 def check_spliced():
@@ -465,6 +536,9 @@ def check_ui(done):
                   f"video {'loaded' if played and not err else err or 'not loaded'}")
             if site != "YouTube":
                 check_chat_search(b, site)
+            if site == "Kick":
+                peaks, graph = b.js(PEAKS), b.js("document.querySelector('#act .plot svg')!=null")
+                check("ui chat activity", peaks == "[15]" and graph, f"peaks at minute {peaks}, graph shown: {graph}")
         b.open("/chatrec")
         check("ui chat overview", b.wait("/Twitch/.test(document.body.innerText)&&/Kick/.test(document.body.innerText)"))
         check("ui no script errors", not b.errors, "; ".join(b.errors))
@@ -488,10 +562,11 @@ def run(image, old):
     codes = [api.status(p) for p in ("/", "/index.html", "/.cache/smoke.json", "/main.py", "/chatrec/app.py")]
     check("only the web page is public", codes == [200, 200, 404, 404, 404], codes)
     api("/api/account/login", "POST", {"username": USER, "password": PASSWORD})
-    kept = [c["url"] for c in api("/api/channels")]
+    kept = [c["url"] for c in api("/api/channels") if c["id"] != "fake"]
     limit = api("/api/settings").get("max_disk_percent")
     check("data kept", kept == ["https://kick.com/smoke-test-paused"] and limit == 99, f"{kept}, disk limit {limit}")
     check_spliced()
+    check_interrupted()
     setup_notifications()
     done = check_recordings()
     check_notifications()
