@@ -8,7 +8,7 @@ the files. patches/15-resume.py calls this from streamerREC's run_recording.
 
 While that goes on, the recording has these extra keys:
   part           {"stem", "at"}: file being written (without its ending) and its start
-  parts          [{"path", "at", "end", "bytes"}, ...]: finished files, in order
+  parts          [{"path", "at", "end", "bytes", "sync"}, ...]: finished files, in order
   waiting_since  end of the last file, only while waiting for the stream
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ import asyncio
 import logging
 import time
 from pathlib import Path
+
+from . import sync
 
 log = logging.getLogger("chatrec")
 
@@ -40,7 +42,13 @@ def close(rec: dict) -> None:
     rec.update(status="completed", filepath=parts[0]["path"], filename=Path(parts[0]["path"]).name,
                bytes=earlier(rec), ended_at=parts[-1]["end"])
     if len(parts) == 1:
-        del rec["parts"]
+        single(rec)
+
+
+def single(rec: dict) -> None:
+    """Only the first file is left, so the recording is an ordinary one."""
+    if found := rec.pop("parts")[0].get("sync"):
+        rec["sync"] = found
 
 
 class Resumer:
@@ -60,6 +68,7 @@ class Resumer:
     def begin(self, rec: dict, stem: str) -> None:
         """A file is about to be recorded."""
         rec.pop("waiting_since", None)
+        sync.begin(rec)
         if rec.get("parts") or self.wanted(rec):
             rec["part"] = {"stem": stem, "at": time.time()}
             self.main._save_state()
@@ -77,11 +86,14 @@ class Resumer:
     async def again(self, rec: dict) -> bool:
         """A file has ended. True = the stream is back, record the next one."""
         part = rec.pop("part", None)
+        found = sync.end(rec)
         path = Path(rec.get("filepath") or "")
         if part and rec.get("filepath") and path.is_file() and path.stat().st_size:
             rec.setdefault("parts", []).append(
-                {"path": str(path), "at": part["at"], "end": rec["ended_at"], "bytes": path.stat().st_size})
+                {"path": str(path), "at": part["at"], "end": rec["ended_at"], "bytes": path.stat().st_size, "sync": found})
         if not rec.get("parts"):
+            if found:
+                rec["sync"] = found
             return False   # nothing recorded yet: streamerREC's own retry takes care of it
         back = False
         if rec.get("error") != "Cancelled" and not rec.get("stopping"):
@@ -112,12 +124,14 @@ class Resumer:
     def recover(self, rec: dict) -> bool:
         """After a crash: close a recording from the files that are there; False = none."""
         part = rec.pop("part", None)
+        found = rec.pop("sync", None)
         parts = [p for p in rec.get("parts") or [] if Path(p["path"]).is_file()]
         if part:
             stem = Path(part["stem"])
             path = next((p for p in stem.parent.glob(stem.name + ".*") if p.suffix == ".mp4" and p.stat().st_size), None)
             if path and str(path) not in [p["path"] for p in parts]:
-                parts.append({"path": str(path), "at": part["at"], "end": path.stat().st_mtime, "bytes": path.stat().st_size})
+                parts.append({"path": str(path), "at": part["at"], "end": path.stat().st_mtime,
+                              "bytes": path.stat().st_size, "sync": found})
         rec["parts"] = parts
         if not parts:
             del rec["parts"]

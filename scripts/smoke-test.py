@@ -185,7 +185,7 @@ json.dump(s, open("/recordings/state.json", "w"))
 # streamerREC tells platforms apart. It fails while /tmp/down exists.
 FAKE_URL = "http://127.0.0.1:9000/kick.com/krl-smoke-interrupted/live.m3u8"
 FAKE_LIVE = """
-import http.server, os, subprocess, time
+import datetime, http.server, os, subprocess, time
 subprocess.run("mkdir -p /tmp/l; ffmpeg -v error -y -f lavfi -i testsrc=s=320x180:r=15 -f lavfi -i sine -t 160 -c:v libx264 "
                "-preset ultrafast -g 30 -c:a aac -f hls -hls_time 2 -hls_list_size 0 -hls_segment_filename /tmp/l/%d.ts /tmp/l/a.m3u8", shell=True, check=True)
 begin = time.time()
@@ -196,7 +196,8 @@ class H(http.server.BaseHTTPRequestHandler):
         if os.path.exists("/tmp/down"): code, data = 502, b""
         elif self.path.endswith(".m3u8"):
             code, data = 200, ("#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:%d\\n" % (n - 6)
-                               + "".join("#EXTINF:2.0,\\n%d.ts\\n" % i for i in range(n - 6, n))).encode()
+                               + "".join("#EXT-X-PROGRAM-DATE-TIME:%s\\n#EXTINF:2.0,\\n%d.ts\\n" % (
+                                   datetime.datetime.fromtimestamp(begin + 2 * (i - 6), datetime.UTC).isoformat(), i) for i in range(n - 6, n))).encode()
         else: code, data = 200, open("/tmp/l/" + os.path.basename(self.path), "rb").read()
         self.send_response(code)
         self.send_header("Content-Type", "application/vnd.apple.mpegurl" if self.path.endswith("8") else "video/mp2t")
@@ -238,6 +239,9 @@ def check_interrupted():
               and len(lengths) == 2 and all(abs(x - clock) < 8 for x in lengths.values()),
               f"{len(recs)} recording(s), {files} file(s), waited: {waited}, gaps: {len(recs[0].get('gaps') or [])}, "
               f"lengths {lengths}, clock {clock:.0f} s")
+        sync = recs[0].get("sync") or []
+        check("chat and video in step", len(sync) == 2 and sync[0][0] == 0 and 0 < recs[0]["started_at"] - sync[0][1] < 12,
+              f"file begins {recs[0]['started_at'] - sync[0][1]:.1f} s before the start, {sync}" if sync else "not measured")
         for x in recs:
             api(f"/api/recordings/{x['id']}", "DELETE")
         api("/api/channels/fake", "DELETE")
@@ -565,6 +569,9 @@ def check_ui(done):
                     steps.append(round(b.js("document.querySelector('video').currentTime")))
                 check("ui arrow keys", steps == [60, 50], f"from 50 s to {steps}")
                 b.cdp("Emulation.clearDeviceMetricsOverride")
+                places = b.js("(()=>{const a=aligner({platform:'Kick',sync:[[0,100],[50,160]]},105),o=aligner({platform:'Kick'},105.5);"
+                              "return [a(100),a(155),a(160),a(170),o(100)].join()})()")
+                check("ui chat placement", places == "105,155,155,165,105.5", places)
                 saved = api("/api/settings")["chat_peaks"]
                 check("ui chat activity", peaks == "[15]" and graph and saved == "many",
                       f"peaks at minute {peaks}, graph shown: {graph}, choice saved: {saved}")

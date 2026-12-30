@@ -33,6 +33,16 @@ Messages sent while disconnected are lost.
 3. Each chat message, and the text of resubscription and similar notices, is
    appended to the day's log. Deleted messages stay in the log.
 
+## Chat and video in step
+
+The platform hands out the last few seconds of a live stream first, so a recording begins with
+pictures from about 5 s before it was started. `chatrec/sync.py` reads the real time of the
+pieces from ffmpeg's output while recording and stores it as `sync` in the recording; the
+player places chat, categories and peaks with it. This also covers pieces lost on the way and
+interruptions, and does not depend on the recorder's clock. Recordings made before
+2026-12-30 have no measurement; for them the player assumes 5.5 s, which can be 2 s off.
+Viewers see a stream with a delay and need time to type, so reactions still follow the event.
+
 ## Chat activity in the player
 
 The graph above the categories shows how many people wrote within 20 s. A moment is marked as

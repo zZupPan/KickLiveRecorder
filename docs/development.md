@@ -15,6 +15,7 @@ chatrec/                  Kick + Twitch chat recorder, runs inside the streamerR
   categories.py           notes category changes of Kick and Twitch streams being recorded
   live.py                 last live / live since tracking for the channel overview
   disk.py                 stops all recording while the disk is above the limit
+  sync.py                 measures which real time a recorded picture belongs to
   resume.py               keeps a recording open while an interrupted stream may return
   playable.py             converts finished recordings into MP4 that browsers play, joins interrupted ones
   notify.py               ntfy notifications: settings, events, delivery

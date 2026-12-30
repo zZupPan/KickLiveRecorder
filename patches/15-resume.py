@@ -29,6 +29,8 @@ MAIN = [
      '    rec["started_at"] = rec.get("started_at") or time.time()\n    rec["log"]        = rec.get("log") or []\n'
      '    _resumer.begin(rec, str(rec_dir / stem))\n'),
     ('                            rec["bytes"] = sz\n', '                            rec["bytes"] = sz + _earlier(rec)\n'),
+    # chatrec/sync.py reads ffmpeg's output
+    ('                rec["log"].append(line)\n', '                rec["log"].append(line)\n                _sync_line(rec, line)\n'),
     ('                await asyncio.sleep(max_dur_mins * 60)\n',
      '                await asyncio.sleep(max(0, rec["started_at"] + max_dur_mins * 60 - time.time()))\n'),
     ('        # Remux to fix containers and move moov atom to file start for\n',
@@ -38,7 +40,7 @@ MAIN = [
      '                channels[ch_id]["is_live"]      = not r.get("waiting_since")\n'),
     ('            c["rec_status"]  = r["status"]\n',
      '            c["rec_status"]  = r["status"]\n            c["rec_waiting"] = bool(r.get("waiting_since"))\n'),
-    ('REMUX_TIMEOUT        = 6 * 3600\n', 'REMUX_TIMEOUT        = 6 * 3600\nfrom chatrec.resume import earlier as _earlier\n'),
+    ('REMUX_TIMEOUT        = 6 * 3600\n', 'REMUX_TIMEOUT        = 6 * 3600\nfrom chatrec.resume import earlier as _earlier\nfrom chatrec.sync import line as _sync_line\n'),
 ]
 TWICE = ('rec["bytes"] = int(v * u)\n', 'rec["bytes"] = int(v * u) + _earlier(rec)\n')
 

@@ -295,6 +295,20 @@ function chatPeaks(times, length, gaps, mode = PEAKS.few) {
   peaks = peaks.sort((a, b) => b.force - a.force).slice(0, most).sort((a, b) => a.start - b.start);
   return { level, peaks: peaks.map(p => ({ from: p.start * STEP, to: Math.min(length, (p.end + 1) * STEP), times: p.times })) };
 }
+/* ── chat and video in step ──
+   Moves a real time to where it belongs in the file, see chatrec/sync.py. A file begins with
+   pictures from before it was started. Recordings without a measurement get the usual value. */
+const USUAL_LEAD = 5.5;   // s
+function aligner(rec, startTs) {
+  if (!/^(kick|twitch)$/i.test(rec.platform || '')) return t => t;
+  const sync = rec.sync?.length ? rec.sync : [[0, startTs - USUAL_LEAD]];
+  return t => {
+    const i = Math.max(0, sync.findLastIndex(([, real]) => real <= t));
+    const [pos, real] = sync[i], next = sync[i + 1]?.[0] ?? Infinity;
+    return startTs + Math.min(next, pos + t - real);
+  };
+}
+
 /* ── arrow keys ──
    The browser's own step depends on the length, minutes in a long recording. Caught before
    the video's controls see the key, so that it does not move twice. */
@@ -402,6 +416,7 @@ async function playerMode() {
   const twitch = slug.startsWith('twitch.');
   const startTs = rec.started_at || rec.created_at;          // unix seconds (UTC)
   const live = rec.status === 'recording' || rec.status === 'starting';
+  const align = aligner(rec, startTs);
   const title = rec.channel_display_name || slug.replace(/^twitch\./, '') || rec.platform || 'recording';
 
   document.title = `Watch — ${title}`;
@@ -542,7 +557,7 @@ async function playerMode() {
       const ts = m.t ? Date.parse(m.t) / 1000 : NaN;
       if (Number.isNaN(ts) || (m.id && seen.has(m.id))) continue;
       if (m.id) seen.add(m.id);
-      msgs.push({ ...m, ts });
+      msgs.push({ ...m, ts: live ? ts : align(ts) });
     }
     msgs.sort((a, b) => a.ts - b.ts);
   }
@@ -700,13 +715,14 @@ async function playerMode() {
     }
     const ts = parseFloat(el.dataset.ts);
     const v = document.getElementById('player');
-    if (ts != null && v && rec.started_at) v.currentTime = Math.max(0, ts - rec.started_at);
+    if (ts != null && v) v.currentTime = Math.max(0, ts - startTs);
   });
   log.addEventListener('scroll', () => {
     autoScroll = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
   });
 
   const v = document.getElementById('player');
+  if (!live) rec.categories = (rec.categories || []).map(c => ({ ...c, t: align(c.t) }));
   categoryMarks(rec, startTs, live ? null : v);
   if (v && !live) activityMarks(rec, startTs, v, msgs);
   if (v) arrowKeys(v);

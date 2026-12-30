@@ -18,6 +18,9 @@ import time
 import uuid
 from pathlib import Path
 
+from . import sync
+from .resume import single
+
 log = logging.getLogger("chatrec")
 
 PAUSE = 3                 # s between passes over the recordings
@@ -213,7 +216,8 @@ class Finalizer:
         if len(kept) > 1:
             rec["parts"] = kept
         else:
-            del rec["parts"]
+            rec["parts"] = kept
+            single(rec)
         rec.update(ended_at=kept[-1]["end"], bytes=sum(p["bytes"] for p in kept))
         self.main._save_state()
 
@@ -221,13 +225,13 @@ class Finalizer:
         new, at = uuid.uuid4().hex[:8], parts[0]["at"]
         cats = rec.get("categories") or []
         first = next((c for c in reversed(cats) if c["t"] <= at), None)
-        copy = {k: v for k, v in rec.items() if k not in ("notify", "gaps", "part", "waiting_since")}
+        copy = {k: v for k, v in rec.items() if k not in ("notify", "gaps", "part", "waiting_since", "sync")}
         copy.update(id=new, split_from=rid, created_at=at, started_at=at, log=[], parts=parts,
                     filepath=parts[0]["path"], filename=Path(parts[0]["path"]).name,
                     bytes=sum(p["bytes"] for p in parts), ended_at=parts[-1]["end"],
                     categories=([{**first, "t": at}] if first else []) + [c for c in cats if c["t"] > at])
         if len(parts) == 1:
-            del copy["parts"]
+            single(copy)
         self.main.recordings[new] = copy
         log.info("playable: %s continues as recording %s, its files cannot be joined", rid, new)
 
@@ -256,7 +260,7 @@ class Finalizer:
                 # An interruption stays in the video as a still picture, so that the
                 # time in the video matches the clock, which chat and categories follow.
                 for p in parts:
-                    starts.append(max(starts[-1] + parts[len(starts) - 1]["seconds"], p["at"] - parts[0]["at"]) if starts else 0.0)
+                    starts.append(max(starts[-1] + parts[len(starts) - 1]["seconds"], sync.began(p) - sync.began(parts[0])) if starts else 0.0)
                 lines = []
                 for i, p in enumerate(parts):
                     lines.append("file '" + p["path"].replace("'", "'\\''") + "'")
@@ -293,6 +297,8 @@ class Finalizer:
                 gaps = [(begin + starts[i] + p["seconds"], begin + starts[i + 1]) for i, p in enumerate(parts[:-1])]
                 rec["gaps"] = [{"from": a, "to": b} for a, b in gaps if b - a >= 1]
                 del rec["parts"]
+                if found := sync.join(parts, starts):
+                    rec["sync"] = found
                 for p in parts[1:]:
                     Path(p["path"]).unlink(missing_ok=True)
             self._ok.add((rid, str(path)))
@@ -304,7 +310,7 @@ class Finalizer:
                 log.warning("playable: cannot join the files of %s, keeping them apart: %s", rid, exc)
                 for p in parts[1:]:
                     self._split(rid, rec, [p])
-                del rec["parts"]
+                single(rec)
                 rec.update(bytes=parts[0]["bytes"], ended_at=parts[0]["end"])
                 self.main._save_state()
             elif path.exists():
