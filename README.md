@@ -39,6 +39,7 @@ and Twitch.
 - Keeps one recording when a Kick or Twitch stream drops and comes back (optional)
 - Shows how busy the chat was over time and marks the moments when it suddenly got busier
 - Marks every category change of a Kick or Twitch stream in the player, one click to jump there
+- Arrow keys ← → move the playback by 10 s
 - Shows who is live now and when each channel was last live
 - Can stop all recording at a chosen disk usage and resume once space is freed
 - Notifies you through [ntfy](https://ntfy.sh) when a recording starts, finishes or fails, and more

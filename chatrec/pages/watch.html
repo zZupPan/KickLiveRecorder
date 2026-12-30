@@ -295,6 +295,25 @@ function chatPeaks(times, length, gaps, mode = PEAKS.few) {
   peaks = peaks.sort((a, b) => b.force - a.force).slice(0, most).sort((a, b) => a.start - b.start);
   return { level, peaks: peaks.map(p => ({ from: p.start * STEP, to: Math.min(length, (p.end + 1) * STEP), times: p.times })) };
 }
+/* ── arrow keys ──
+   The browser's own step depends on the length, minutes in a long recording. Caught before
+   the video's controls see the key, so that it does not move twice. */
+const ARROW = 10;         // s
+function arrowKeys(video) {
+  addEventListener('keydown', ev => {
+    const way = { ArrowLeft: -1, ArrowRight: 1 }[ev.key];
+    if (!way || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey || ev.target.closest?.('input, select, textarea')) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    if (video.readyState) video.currentTime = Math.min(video.duration || Infinity, Math.max(0, video.currentTime + way * ARROW));
+  }, true);
+  // After a click on the video's own timeline or volume, Chrome keeps the arrow keys for that
+  // slider and the page never sees them. Hand them back to the video as a whole.
+  video.addEventListener('lostpointercapture', () => {
+    if (document.activeElement === video) { video.blur(); video.focus({ preventScroll: true }); }
+  });
+}
+
 function activityMarks(rec, startTs, video, msgs) {
   const box = document.getElementById('act');
   const gaps = (rec.gaps || []).map(g => ({ from: g.from - startTs, to: g.to - startTs }));
@@ -690,6 +709,7 @@ async function playerMode() {
   const v = document.getElementById('player');
   categoryMarks(rec, startTs, live ? null : v);
   if (v && !live) activityMarks(rec, startTs, v, msgs);
+  if (v) arrowKeys(v);
   if (v) {
     v.addEventListener('timeupdate', reveal);
     v.addEventListener('seeked', reveal);

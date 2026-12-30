@@ -550,6 +550,20 @@ def check_ui(done):
                 small = b.js("innerWidth+'x'+innerHeight")   # the bar is hidden in a low window
                 b.cdp("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
                 check("ui category bar", b.js(CATEGORY_CLICK), f"at {b.js('document.querySelector(`video`).currentTime')} s, window was {small}")
+                # Chrome keeps the arrow keys after a click on the video's timeline
+                x, y = json.loads(b.js("(()=>{const r=document.querySelector('video').getBoundingClientRect();return JSON.stringify([r.left+r.width/2,r.bottom-18])})()"))
+                for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                    b.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="none" if kind == "mouseMoved" else "left", clickCount=1)
+                time.sleep(1)
+                b.js("document.querySelector('video').currentTime=50")
+                time.sleep(1)
+                steps = []
+                for key, code in (("ArrowRight", 39), ("ArrowLeft", 37)):
+                    for kind in ("rawKeyDown", "keyUp"):
+                        b.cdp("Input.dispatchKeyEvent", type=kind, key=key, code=key, windowsVirtualKeyCode=code)
+                    time.sleep(1)
+                    steps.append(round(b.js("document.querySelector('video').currentTime")))
+                check("ui arrow keys", steps == [60, 50], f"from 50 s to {steps}")
                 b.cdp("Emulation.clearDeviceMetricsOverride")
                 saved = api("/api/settings")["chat_peaks"]
                 check("ui chat activity", peaks == "[15]" and graph and saved == "many",
