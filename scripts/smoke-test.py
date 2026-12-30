@@ -246,7 +246,7 @@ def check_interrupted():
 
 
 # What the player marks as a chat peak: a burst of many people, not one person writing a lot.
-PEAKS = """(()=>{const t=[];for(let i=0;i<1800;i+=2)t.push([i,'u'+i%40]);for(let i=0;i<30;i+=.4)t.push([900+i,'v'+i]);
+PEAKS = """(()=>{const t=[];for(let i=0;i<1800;i+=2)t.push([i,'u'+i%40]);for(let k=60;k<1800;k+=90)for(let i=0;i<15;i++)t.push([k+i,'w'+i]);for(let i=0;i<30;i+=.2)t.push([900+i,'v'+i]);
 for(let i=0;i<30;i+=.2)t.push([400+i,'spam']);return JSON.stringify(chatPeaks(t,1800,[]).peaks.map(p=>Math.round(p.from/60)))})()"""
 
 
@@ -538,7 +538,11 @@ def check_ui(done):
                 check_chat_search(b, site)
             if site == "Kick":
                 peaks, graph = b.js(PEAKS), b.js("document.querySelector('#act .plot svg')!=null")
-                check("ui chat activity", peaks == "[15]" and graph, f"peaks at minute {peaks}, graph shown: {graph}")
+                b.js("(()=>{const s=document.getElementById('peakMode');s.value='many';s.dispatchEvent(new Event('change',{bubbles:true}))})()")
+                time.sleep(2)
+                saved = api("/api/settings")["chat_peaks"]
+                check("ui chat activity", peaks == "[15]" and graph and saved == "many",
+                      f"peaks at minute {peaks}, graph shown: {graph}, choice saved: {saved}")
         b.open("/chatrec")
         check("ui chat overview", b.wait("/Twitch/.test(document.body.innerText)&&/Kick/.test(document.body.innerText)"))
         check("ui no script errors", not b.errors, "; ".join(b.errors))

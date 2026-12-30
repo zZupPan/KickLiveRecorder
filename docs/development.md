@@ -41,6 +41,7 @@ patches/                  build-time changes to upstream, applied in this order
   13-ntfy.py              ntfy settings in the Notifications pane
   14-no-ts.py             removes the format TS, which yt-dlp does not accept
   15-resume.py            records on into the same recording after an interruption
+  16-chat-peaks.py        stores how many chat peaks the player marks
 requirements.txt          exact versions of all Python libraries (generated)
 scripts/
   build-and-push.sh       build the image and push it to a registry

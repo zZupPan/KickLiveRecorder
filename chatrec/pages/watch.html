@@ -50,6 +50,7 @@
   #act .top { display: flex; align-items: center; gap: 6px; color: #8b93a7; font-size: 12px; margin-bottom: 5px; }
   #act .top span { flex: 1; min-width: 0; }
   #act .top button { flex: none; min-width: 38px; padding: 3px 10px; }
+  #act .top select { flex: none; background: #1a1e27; color: #d6dae3; border: 1px solid #262b36; border-radius: 6px; padding: 4px 6px; font-size: 12px; }
   #act .plot { position: relative; height: 32px; background: #1a1e27; border-radius: 3px; overflow: hidden; cursor: pointer; }
   #act svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #act svg path { fill: #56607a; }
@@ -110,6 +111,7 @@
   @media (max-width: 720px), (pointer: coarse) {
     button, .btn { min-height: 42px; }
     #findBtn { min-width: 42px; }
+    #act .top select { min-height: 42px; font-size: 16px; }
     #findBar input { height: 42px; font-size: 16px; }
   }
   @media (max-width: 720px) {
@@ -217,11 +219,19 @@ function categoryMarks(rec, startTs, video) {
 }
 
 /* ── chat activity ──
-   Finds the moments when clearly more people write than is usual at that time of the
-   stream: at least twice the median of the 10 minutes before and after. */
+   Finds the moments when far more people write than is usual at that time of the stream.
+   "Usual" is the median of the 10 minutes before and after. Every chat also goes up and
+   down by itself, a lively one with every wave of emotes, so a moment has to stand out from
+   that by `over` times, and only the strongest `perHour` are marked. */
+const PEAKS = {
+  few: { label: 'Only the biggest', over: 5, perHour: 0.5 },
+  some: { label: 'Big', over: 5, perHour: 1.5 },
+  many: { label: 'More', over: 3.5, perHour: 4 },
+  off: { label: 'None', over: Infinity, perHour: 0 },
+};
 const STEP = 5;           // s per point
 const REACTION = 10;      // s between something happening and the chat reacting
-function chatPeaks(times, length, gaps) {
+function chatPeaks(times, length, gaps, mode = PEAKS.few) {
   // times: [seconds, user]. One person counts once per step, so spam is not a peak.
   const n = Math.max(1, Math.ceil(length / STEP)), users = Array.from({ length: n }, () => new Set());
   for (const [t, user] of times) if (t >= 0 && t < length) users[Math.floor(t / STEP)].add(user);
@@ -233,29 +243,37 @@ function chatPeaks(times, length, gaps) {
     usual.push(part[part.length >> 1]);
   }
   const base = i => usual[Math.floor(i / 6)], inGap = t => gaps.some(g => t >= g.from - STEP && t <= g.to + 60);
+  const stands = level.map((v, i) => (v - base(i)) / Math.sqrt(base(i) + 1));
+  const swing = Math.max(1, stands.map(Math.abs).sort((a, b) => a - b)[Math.floor(n * 0.68)]);
   let peaks = [], last = null;
   level.forEach((v, i) => {
-    const b = base(i);
-    if (v < Math.max(2 * b, b + 3 * Math.sqrt(b) + 5) || inGap(i * STEP)) return;
-    if (!last || i - last.end > 20 / STEP) peaks.push(last = { start: i, end: i, times: 0 });
+    const b = base(i), force = stands[i] / swing;
+    if (force < mode.over || v < 2 * b || v < b + 8 || inGap(i * STEP)) return;
+    if (!last || i - last.end > 60 / STEP) {
+      let start = i;                                      // where it began to rise, at most 30 s back
+      while (start > 0 && i - start < 30 / STEP && stands[start - 1] > 2 * swing) start--;
+      peaks.push(last = { start, end: i, force: 0, times: 0 });
+    }
     last.end = i;
+    last.force = Math.max(last.force, force);
     last.times = Math.max(last.times, v / Math.max(1, b));
   });
-  // only the strongest ones of a very lively chat
-  const most = Math.max(12, Math.round(length / 3600 * 8));
-  peaks = peaks.sort((a, b) => b.times - a.times).slice(0, most).sort((a, b) => a.start - b.start);
+  const most = mode.perHour && Math.max(3, Math.round(length / 3600 * mode.perHour));
+  peaks = peaks.sort((a, b) => b.force - a.force).slice(0, most).sort((a, b) => a.start - b.start);
   return { level, peaks: peaks.map(p => ({ from: p.start * STEP, to: Math.min(length, (p.end + 1) * STEP), times: p.times })) };
 }
 function activityMarks(rec, startTs, video, msgs) {
   const box = document.getElementById('act');
   const gaps = (rec.gaps || []).map(g => ({ from: g.from - startTs, to: g.to - startTs }));
   const times = msgs.map(m => [m.ts - startTs, m.user]);
-  let peaks = [], length = 0;
+  let peaks = [], length = 0, mode = 'few';
+  getJson('/api/settings').then(s => { if (PEAKS[s.chat_peaks] && s.chat_peaks !== mode) { mode = s.chat_peaks; redraw(); } }).catch(() => {});
+  function redraw() { length = 0; draw(); }
 
   function draw() {
     if (!Number.isFinite(video.duration) || !video.duration || video.duration === length) return;
     length = video.duration;
-    const found = chatPeaks(times, length, gaps), pct = t => (100 * t / length).toFixed(3) + '%';
+    const found = chatPeaks(times, length, gaps, PEAKS[mode]), pct = t => (100 * t / length).toFixed(3) + '%';
     peaks = found.peaks;
     const chat = times.some(([t]) => t >= 0 && t < length);
     if (!chat && !gaps.length) return;
@@ -265,6 +283,7 @@ function activityMarks(rec, startTs, video, msgs) {
     const path = points.map((v, i) => `L${(1000 * i / last).toFixed(1)} ${(100 - 88 * v / top).toFixed(1)}`).join('');
     const mark = (kind, i, m, title) => `<i class="${kind}" data-${kind}="${i}" title="${title}" style="left:${pct(m.from)};width:${pct(m.to - m.from)}"></i>`;
     box.innerHTML = `<div class="top"><span>${chat ? `Chat activity · ${peaks.length || 'no'} peak${peaks.length === 1 ? '' : 's'}` : 'Interruptions'}</span>` +
+      (chat ? `<select id="peakMode" title="Which chat peaks to mark" aria-label="Which chat peaks to mark">${Object.entries(PEAKS).map(([k, p]) => `<option value="${k}"${k === mode ? ' selected' : ''}>${p.label}</option>`).join('')}</select>` : '') +
       (peaks.length ? '<button data-go="-1" title="Previous chat peak" aria-label="Previous chat peak">⏮</button><button data-go="1" title="Next chat peak" aria-label="Next chat peak">⏭</button>' : '') + '</div>' +
       `<div class="plot">${chat ? `<svg viewBox="0 0 1000 100" preserveAspectRatio="none"><path d="M0 100${path}L1000 100Z"/></svg>` : ''}` +
       gaps.map((g, i) => mark('gap', i, g, `${fmtDur(g.from)} – ${fmtDur(g.to)} stream interrupted, click to skip`)).join('') +
@@ -288,6 +307,15 @@ function activityMarks(rec, startTs, video, msgs) {
     } else if (!gap && skip) { skip.remove(); skip = null; }
     if (skip) skip.onclick = () => { video.currentTime = gap.to; };
   }
+  box.addEventListener('change', async ev => {
+    if (ev.target.id !== 'peakMode') return;
+    mode = ev.target.value;
+    redraw();
+    try {
+      const res = await fetch('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_peaks: mode }) });
+      if (!res.ok) throw new Error();
+    } catch (e) { box.querySelector('.top span').textContent += ' · choice could not be saved'; }
+  });
   box.addEventListener('click', ev => {
     const go = ev.target.closest('[data-go]'), el = ev.target, t = video.currentTime;
     if (go) {

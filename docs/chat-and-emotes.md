@@ -36,8 +36,11 @@ Messages sent while disconnected are lost.
 ## Chat activity in the player
 
 The graph above the categories shows how many people wrote within 20 s. A moment is marked as
-a peak when that is at least twice the usual number (the median of the 10 minutes before and
-after). One person writing a lot does not count. A click on a peak, or ⏮ ⏭, jumps to 10 s
+a peak when that is far more than usual (the median of the 10 minutes before and after),
+measured by how much this chat goes up and down anyway. One person writing a lot does not
+count. The list next to the graph sets how many are marked: *Only the biggest* (the default,
+at most one per two hours), *Big*, *More* or *None*; short recordings get up to three. The
+choice is saved for all recordings and devices. A click on a peak, or ⏮ ⏭, jumps to 10 s
 before it, because the chat reacts late. It is calculated in the browser from the recorded
 chat, so it also works for old recordings.
 
