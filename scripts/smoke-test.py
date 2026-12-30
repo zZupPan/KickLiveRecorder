@@ -250,6 +250,13 @@ PEAKS = """(()=>{const t=[];for(let i=0;i<1800;i+=2)t.push([i,'u'+i%40]);for(let
 for(let i=0;i<30;i+=.2)t.push([400+i,'spam']);return JSON.stringify(chatPeaks(t,1800,[]).peaks.map(p=>Math.round(p.from/60)))})()"""
 
 
+# Clicks in the middle of the second of two categories: must go there, not to its start.
+CATEGORY_CLICK = """(()=>{const v=document.querySelector('video');categoryMarks({categories:[{t:0,name:'A'},{t:20,name:'B'}]},0,v);
+const s=document.querySelectorAll('#cats .bar i')[1].getBoundingClientRect(),o={clientX:s.left+s.width/2,clientY:s.top+3,button:0,bubbles:true,pointerType:'mouse'};
+for(const e of ['pointerdown','pointerup'])document.querySelector('#cats .bar').dispatchEvent(new PointerEvent(e,o));
+return Math.abs(v.currentTime-(20+v.duration)/2)<2})()"""
+
+
 def add_spliced(image):
     docker("run", "--rm", "--network", "none", "-v", f"{NAME}:/recordings", image, "python", "-c", SPLICED.replace("FAKE_URL", FAKE_URL))
 
@@ -540,6 +547,10 @@ def check_ui(done):
                 peaks, graph = b.js(PEAKS), b.js("document.querySelector('#act .plot svg')!=null")
                 b.js("(()=>{const s=document.getElementById('peakMode');s.value='many';s.dispatchEvent(new Event('change',{bubbles:true}))})()")
                 time.sleep(2)
+                small = b.js("innerWidth+'x'+innerHeight")   # the bar is hidden in a low window
+                b.cdp("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+                check("ui category bar", b.js(CATEGORY_CLICK), f"at {b.js('document.querySelector(`video`).currentTime')} s, window was {small}")
+                b.cdp("Emulation.clearDeviceMetricsOverride")
                 saved = api("/api/settings")["chat_peaks"]
                 check("ui chat activity", peaks == "[15]" and graph and saved == "many",
                       f"peaks at minute {peaks}, graph shown: {graph}, choice saved: {saved}")

@@ -34,8 +34,11 @@
                         color: #8b93a7; font-size: 14px; text-align: center; padding: 20px; background: #000c; }
   /* category jump marks */
   #cats { flex: none; background: #12151b; border-top: 1px solid #262b36; padding: 8px 10px; }
-  #cats .bar { position: relative; display: flex; gap: 2px; height: 8px; margin-bottom: 8px; }
-  #cats .bar i { min-width: 3px; flex-basis: 0; border-radius: 2px; cursor: pointer; opacity: .65; }
+  #cats .bar { position: relative; display: flex; gap: 2px; height: 10px; margin-bottom: 10px; cursor: pointer; touch-action: pan-y; user-select: none; }
+  #cats .bar::before { content: ''; position: absolute; inset: -6px 0 -9px; }   /* easier to hit */
+  #cats .bar em { position: absolute; bottom: 16px; z-index: 2; padding: 3px 8px; border: 1px solid #3a4152; border-radius: 6px; background: #14161b;
+                  font: 12px system-ui, sans-serif; white-space: nowrap; pointer-events: none; }
+  #cats .bar i { min-width: 3px; flex-basis: 0; border-radius: 2px; opacity: .65; }
   #cats .bar i.on, #cats .bar i:hover { opacity: 1; }
   #cats .bar b { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
   #cats .chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: thin; }
@@ -180,7 +183,7 @@ function categoryMarks(rec, startTs, video) {
   const names = [...new Set(marks.map(m => m.name))];
   const color = n => `hsl(${(140 + names.indexOf(n) * 137.5) % 360} 65% 55%)`;
   box.innerHTML = (video && marks.length > 1 ? '<div class="bar">' + marks.map((m, i) =>
-      `<i data-i="${i}" title="${fmtDur(m.at)} ${esc(m.name)}" style="background:${color(m.name)}"></i>`).join('') + '<b></b></div>' : '') +
+      `<i data-i="${i}" style="background:${color(m.name)}"></i>`).join('') + '<b></b><em hidden></em></div>' : '') +
     '<div class="chips">' + marks.map((m, i) =>
       `<button data-i="${i}" ${video ? `title="Jump to ${fmtDur(m.at)}"` : 'disabled'}><i style="background:${color(m.name)}"></i>` +
       `<span>${fmtDur(m.at)}</span>${esc(m.name)}</button>`).join('') + '</div>';
@@ -188,16 +191,17 @@ function categoryMarks(rec, startTs, video) {
   if (!video) return;
 
   const chips = box.querySelector('.chips'), segs = [...box.querySelectorAll('.bar i')], pos = box.querySelector('.bar b');
-  let current = -1;
+  let current = -1, dragging = false;
+  const until = i => i + 1 < marks.length ? marks[i + 1].at   // the video's length is not known at once
+    : Number.isFinite(video.duration) ? video.duration : (rec.ended_at || 0) - startTs;
   function size() {
-    const end = Number.isFinite(video.duration) ? video.duration : (rec.ended_at || 0) - startTs;
-    segs.forEach((s, i) => { s.style.flexGrow = Math.max(0, (i + 1 < marks.length ? marks[i + 1].at : end) - marks[i].at); });
+    segs.forEach((s, i) => { s.style.flexGrow = Math.max(0, until(i) - marks[i].at); });
     update();
   }
   function update() {
     const t = video.currentTime + 0.5;   // a jump may land just before the mark
     let i = marks.findLastIndex(m => m.at <= t);
-    if (pos && segs[i]) {
+    if (pos && segs[i] && !dragging) {
       const next = i + 1 < marks.length ? marks[i + 1].at : video.duration || Infinity;
       const part = Math.min(1, Math.max(0, (video.currentTime - marks[i].at) / Math.max(1, next - marks[i].at)));
       pos.style.left = segs[i].offsetLeft + segs[i].offsetWidth * part + 'px';
@@ -208,8 +212,37 @@ function categoryMarks(rec, startTs, video) {
     const chip = chips.children[i];
     if (chip) chips.scrollTo({ left: chip.offsetLeft - chips.offsetLeft - 20, behavior: 'smooth' });
   }
+  // The bar jumps to the time under the pointer and can be dragged; the buttons go to the start.
+  const bar = box.querySelector('.bar'), tip = box.querySelector('.bar em');
+  function pointed(ev) {
+    const x = Math.min(bar.clientWidth, Math.max(0, ev.clientX - bar.getBoundingClientRect().left));
+    const i = Math.max(0, segs.findLastIndex(s => s.offsetLeft <= x));
+    const part = Math.min(1, (x - segs[i].offsetLeft) / Math.max(1, segs[i].offsetWidth));
+    const t = marks[i].at + Math.max(0, until(i) - marks[i].at) * part;
+    tip.textContent = `${fmtDur(t)} ${marks[i].name}`;
+    tip.hidden = false;
+    tip.style.left = Math.min(bar.clientWidth - tip.offsetWidth, Math.max(0, x - tip.offsetWidth / 2)) + 'px';
+    if (dragging) pos.style.left = x + 'px';
+    return t;
+  }
+  if (bar) {
+    bar.addEventListener('pointerdown', ev => { if (ev.button === 0) { dragging = true; pointed(ev); } });
+    bar.addEventListener('pointermove', ev => { if (!dragging) pointed(ev); });
+    bar.addEventListener('pointerleave', () => { if (!dragging) tip.hidden = true; });
+    addEventListener('pointermove', ev => { if (dragging) pointed(ev); });
+    const stop = ev => {
+      if (!dragging) return;
+      const t = pointed(ev);
+      dragging = false;
+      if (ev.type === 'pointerup') video.currentTime = t;
+      if (ev.type !== 'pointerup' || ev.pointerType !== 'mouse' || !bar.matches(':hover')) tip.hidden = true;
+      update();
+    };
+    addEventListener('pointerup', stop);
+    addEventListener('pointercancel', stop);
+  }
   box.addEventListener('click', ev => {
-    const el = ev.target.closest('[data-i]');
+    const el = ev.target.closest('.chips [data-i]');
     if (el) video.currentTime = marks[+el.dataset.i].at;
   });
   for (const e of ['loadedmetadata', 'durationchange']) video.addEventListener(e, size);

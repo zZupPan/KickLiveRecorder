@@ -150,7 +150,8 @@ build, so it cannot be edited in this repo).
 While a Kick or Twitch channel is being recorded, `chatrec/categories.py` asks for the
 stream's category every 15 s and adds each change to the recording (`categories` in
 `/api/recordings`, kept in `state.json`). The player shows them under the video: a bar
-with one colored section per category and a button with time and name for each.
+with one colored section per category and a button with time and name for each. A click on
+the bar, or dragging along it, goes to that very time; a button goes to the category's start.
 
 - Only the current category is asked for, so recordings made before this feature have
   no marks.
